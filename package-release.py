@@ -11,6 +11,7 @@ APP = 'metatrader-journal-mac'
 EA = 'mt4/MT4JournalBridge.mq4'
 ASSETS = ('main.js', 'manifest.json', 'styles.css')
 SOURCES = (
+    '.gitattributes', '.github/workflows/desktop-tests.yml', 'src/bridge.cjs', 'tests/desktop.test.cjs', 'package-lock.json',
     'CONTRIBUTING.md', '.github/ISSUE_TEMPLATE/feedback.md', '.github/PULL_REQUEST_TEMPLATE.md',
     'README.md', '安装说明.txt', 'LICENSE', '.gitignore', 'manifest.json', 'styles.css',
     'versions.json', 'package.json', 'build.mjs', 'package-release.py', EA,
@@ -66,11 +67,12 @@ def main():
     require(manifest['author'] == package['author'] == 'Gu Yu', 'Check author')
     require(json.loads(files['versions.json'])[version] == manifest['minAppVersion'], 'Check versions.json')
     require(version in files['安装说明.txt'].decode('utf8').splitlines()[0], 'Update the quick guide')
+    require(json.loads(files['package-lock.json'])['version'] == version, 'Update package-lock.json')
     for name in ASSETS:
         output('release/' + name).write_bytes(files[name])
     kit = {APP + '/' + name: files[name] for name in ASSETS}
     kit.update({name: files[name] for name in (EA, '安装说明.txt', 'LICENSE')})
-    archive('MT4-Trade-Journal-Mac-' + version, kit)
+    archive('MT4-Trade-Journal-' + version, kit)
     archive('MT4-Trade-Journal-Source-' + version, {name: files[name] for name in SOURCES})
 
 if __name__ == '__main__':

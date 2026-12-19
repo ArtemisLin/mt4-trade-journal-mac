@@ -14,6 +14,6 @@
 ## 维护者发布
 
 - 保持 manifest.json、package.json、versions.json 和安装说明的版本一致。更新发布说明，注明采集器是否也需要更新。
-- 在干净检出中运行 `npm run package`。核对 dist/release 下三项插件附件和 Mac ZIP 内的六个文件。确保包内没有配置、缓存、账户数据、交易记录、图片、编译日志或本机路径。
-- 在通过核验的提交上创建与版本完全相同的标签，不加 v。发布正式 GitHub Release，分别上传 main.js、manifest.json、styles.css 和改名为 MT4-Trade-Journal-Mac.zip 的试用包。保持 ZIP 文件名不变，让固定下载链接始终指向最新正式版。
+- 在干净检出中运行 `npm run package`。核对 dist/release 下三项插件附件和 桌面 ZIP 内的六个文件。确保包内没有配置、缓存、账户数据、交易记录、图片、编译日志或本机路径。
+- 在通过核验的提交上创建与版本完全相同的标签，不加 v。发布正式 GitHub Release，分别上传 main.js、manifest.json、styles.css、MT4JournalBridge.mq4 和 MT4-Trade-Journal.zip。另附同一 ZIP 的 MT4-Trade-Journal-Mac.zip 副本，保留旧下载链接。
 - 发布后用未登录浏览器验证下载。Obsidian 社区版通过应用内更新获取插件版本。MT4 采集器有变更时，需用户自行更新和编译。

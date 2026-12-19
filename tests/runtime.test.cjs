@@ -403,7 +403,7 @@ test('a stale snapshot cannot roll back the server offset used by open-today and
   assert.equal(currentDay(f.settings, f.coordinator.accounts, core, midnightBoundary), '2024-02-04');
 });
 
-test('first import keeps server-today closed trades when the Mac calendar is already on the next day', async t => {
+test('first import keeps server-today closed trades when the local calendar is already on the next day', async t => {
   const f = await fixture(t, { settings: { startDate: '', timeZone: 'Asia/Shanghai' } });
   const first = snapshot({
     capturedAt: stamp('21:30:00'),

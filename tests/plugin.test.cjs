@@ -23,7 +23,7 @@ function snapshot({ id = 'demo-account', type = 'demo', login = '12345', empty =
   };
 }
 
-async function loadBundle(t, accounts = {}, fresh = false) {
+async function loadBundle(t, accounts = {}, fresh = false, platform = process.platform === 'win32' ? 'win32' : 'darwin') {
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'mt4-plugin-load-'));
   t.after(() => fs.rm(scratch, { recursive: true, force: true }));
   const processors = new Map(), files = new Map(), folders = new Set(), commands = [], notices = [];
@@ -54,7 +54,26 @@ async function loadBundle(t, accounts = {}, fresh = false) {
     addStatusBarItem() { return { addClass() {}, addEventListener() {}, setText() {} }; }
     addCommand(command) { commands.push(command); }
   }
-  const obsidian = { Plugin, PluginSettingTab: class {}, Setting: class {}, ItemView: class {}, Modal: class {}, MarkdownRenderChild: class { constructor(el) { this.containerEl=el; } },
+  class Element {
+    constructor(tag, opts = {}) {
+      this.tag = tag; this.dataset = {}; this.textContent = opts.text || '';
+      this.attrs = opts.attr || {}; this.children=[]; this.value='';
+    }
+    addClass() {}
+    addEventListener(name, fn) { this[name] = fn; }
+    createEl(tag, opts) { const el = new Element(tag, opts); this.children.push(el); return el; }
+    createDiv(opts) { return this.createEl('div',opts); }
+    createSpan(opts) { return this.createEl('span',opts); }
+    setText(val) { this.textContent = val; }
+    empty() { this.textContent = ''; this.children = []; }
+    all() { return [this,...this.children.flatMap(child=>child.all())]; }
+  }
+  class Modal {
+    constructor() { this.contentEl=new Element('div'); }
+    open() { this.onOpen(); }
+    close() { this.onClose(); }
+  }
+  const obsidian = { Plugin, PluginSettingTab: class {}, Setting: class {}, ItemView: class {}, Modal, MarkdownRenderChild: class { constructor(el) { this.containerEl=el; } },
     Notice: class { constructor(message) { notices.push(message); } }, Platform: { isDesktopApp: true } };
   const context = {
     module: { exports: {} }, require: name => {
@@ -62,7 +81,7 @@ async function loadBundle(t, accounts = {}, fresh = false) {
       if (fresh && name === 'node:os') return { homedir() { assert.fail('unexpected home folder scan'); } };
       return require(name);
     },
-    process: { platform: 'darwin' }, console,
+    process: { platform, env: {} }, console,
     window: { setInterval() { intervals++; return intervals; }, clearInterval() {} }, setTimeout
   };
   vm.runInNewContext(await fs.readFile(path.join(__dirname, '../main.js'), 'utf8'), context);
@@ -261,4 +280,49 @@ test('bridge has no trading commands, DLL imports, order comments or remote call
   const bundle = await fs.readFile(path.join(__dirname, '../main.js'), 'utf8');
   assert.doesNotMatch(bundle, /\b(?:fetch|requestUrl|XMLHttpRequest|WebSocket|eval)\s*\(|\bnode:(?:https?|net|child_process)\b/);
   assert.ok(bundle.includes('/MQL4/Files/MT4JournalBridge'));
+});
+
+for (const platform of ['win32', 'darwin']) test('fresh install offers an explicit companion link and connection guide on '+platform, async t => {
+  const f = await loadBundle(t,{},true,platform);
+  const modal=f.plugin.setupModal;
+  const all=modal.contentEl.all();
+  assert.ok(all.some(el=>el.textContent===(platform==='win32' ? 'Windows':'macOS')));
+  assert.ok(all.some(el=>el.attrs.href==='https://github.com/ArtemisLin/mt4-trade-journal-mac/releases/latest/download/MT4JournalBridge.mq4'));
+  assert.equal(modal.status.dataset.state,'idle');
+  assert.equal(f.files.size,0);
+  modal.close();
+  f.commands.find(c=>c.id==='connect-mt4').callback();
+  assert.ok(f.plugin.setupModal);
+});
+
+test('manual setup connects only after selection, imports once, and disconnect preserves the note', async t => {
+  const f=await loadBundle(t,{},true);
+  const wizard=f.plugin.setupModal;
+  const dir=path.join(f.scratch,'模拟 终端','MQL4','Files','MT4JournalBridge');
+  await fs.mkdir(dir,{recursive:true});
+  const snap = snapshot();
+  await fs.writeFile(path.join(dir,'mt4-journal-demo-account.json'),JSON.stringify(snap));
+  wizard.found=[dir]; wizard.renderFolders();
+  assert.equal(f.plugin.settings.sourceDirs.length,0);
+  assert.equal(f.files.size,0);
+  const pick=wizard.results.all().find(el=>el.tag==='button' && el.textContent==='连接');
+  await pick.click();
+  assert.equal(f.plugin.settings.sourceDirs[0],dir);
+  assert.equal(wizard.status.dataset.state,'ready');
+  assert.equal(f.files.size,1);
+  const initial=[...f.files.entries()];
+  await wizard.connect(dir);
+  assert.equal(f.plugin.settings.sourceDirs.length,1);
+  assert.deepEqual([...f.files.entries()],initial);
+  await wizard.disconnect(dir);
+  assert.equal(wizard.status.dataset.state,'idle');
+  assert.equal(f.plugin.coordinator.sourceFiles.size,0);
+  assert.deepEqual([...f.files.entries()],initial);
+  assert.equal(f.savedData.settings.sourceDirs.length,0);
+});
+
+test('existing installs keep configured sources and do not see first-run UI',async t=>{
+  const f=await loadBundle(t);
+  assert.equal(f.plugin.setupModal,undefined);
+  assert.equal(f.plugin.settings.sourceDirs[0],f.scratch);
 });

@@ -18,5 +18,5 @@ assignees: ''
 
 ### 环境
 - 插件版本
-- macOS、Obsidian 和 MT4 版本
+- Windows 或 macOS、Obsidian 和 MT4 版本
 - 是否使用了 MT4JournalBridge 采集器

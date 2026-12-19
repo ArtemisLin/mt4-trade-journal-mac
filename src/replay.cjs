@@ -1,5 +1,6 @@
 'use strict';
 
+const bridge = typeof journalBridge === 'undefined' ? require('./bridge.cjs') : journalBridge;
 const chart = typeof journalChart === 'undefined' ? require('./chart.cjs') : journalChart;
 const { O_RDONLY, O_NOFOLLOW } = require('node:fs').constants;
 const { Buffer } = require('node:buffer');
@@ -138,10 +139,12 @@ function frame(data, period, at) {
 // Local MT4 v401 history. Only the configured terminal and matching broker
 // server are eligible. Read a bounded slice around the trade, not the whole file.
 async function readSeries(fs,filename,symbol,period,close,count) {
-  const file=await fs.open(filename,O_RDONLY|O_NOFOLLOW);
+  const entry=await fs.lstat(filename);
+  if (!entry.isFile()) invalid();
+  const file=await fs.open(filename,O_RDONLY|(O_NOFOLLOW || 0));
   try {
     const stat=await file.stat();
-    if (!stat.isFile() || stat.size<208 || stat.size>1024*1024*1024 || (stat.size-148)%60) invalid();
+    if (!stat.isFile() || stat.dev!==entry.dev || stat.ino!==entry.ino || stat.size<208 || stat.size>1024*1024*1024 || (stat.size-148)%60) invalid();
     async function read(position,n) {
       const buf=Buffer.alloc(n);
       if ((await file.read(buf,0,n,position)).bytesRead!==n) invalid();
@@ -170,11 +173,11 @@ async function readSeries(fs,filename,symbol,period,close,count) {
 }
 async function fromHistory(fs,path,directory,source,trade) {
   if (!/^[a-zA-Z0-9_.#-]+$/.test(trade.symbol) || !/^[a-zA-Z0-9_. -]+$/.test(source.server) ||
-      /^\.+$/.test(source.server) || !path.isAbsolute(directory) ||
-      !path.normalize(directory).replace(/\/+$/,'').endsWith('/MQL4/Files/MT4JournalBridge')) invalid();
+      /^\.+$/.test(source.server) || !bridge.isExport(path,directory) ||
+      (path.sep==='\\' && /[. ]$/.test(source.server))) invalid();
   const root=await fs.realpath(path.resolve(directory,'../../..'));
   const history=path.join(root,'history',source.server);
-  if (await fs.realpath(history)!==history) invalid();
+  if (bridge.key(path,await fs.realpath(history))!==bridge.key(path,history)) invalid();
   const read=(period,until,count)=>readSeries(fs,path.join(history,trade.symbol+period+'.hst'),trade.symbol,period,until,count);
   const close=trade.close_time,end=hour(close),start=Math.max(hour(trade.open_time),end-604800);
   const {digits,rows:h1}=await read(60,end-1,96);

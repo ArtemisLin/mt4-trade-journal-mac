@@ -1,44 +1,39 @@
-MT4 Trade Journal 0.9.3  ·  macOS 试用版  ·  Gu Yu
+MT4 Trade Journal 0.10.0  |  Windows / macOS  |  Gu Yu
 
-先使用空的本地 Obsidian 库和模拟账户，关闭这个测试库的云同步。
-同一采集目录里的所有账号都会导入。不要转发安装后产生的数据文件。
+使用同一台电脑上的 MT4、MetaEditor 和 Obsidian 桌面版。
+建议先用模拟账户和未开启云同步的本地测试库。不要为了测试下单。
 
-① Obsidian
-在 Finder 中打开测试库，按 Command + Shift + . 显示隐藏文件。
-将整个 metatrader-journal-mac 文件夹放进库里的 .obsidian/plugins/。
-确认 main.js 就在 .obsidian/plugins/metatrader-journal-mac/ 下。
-重开 Obsidian，在设置 → 第三方插件中启用 MT4 Trade Journal。
+1  安装 Obsidian 插件
+已从社区安装的用户跳到第 2 步。
+手动安装时，把 metatrader-journal-mac 整个文件夹复制到库内的 .obsidian/plugins/。
+Windows 也使用这个文件夹名。重开 Obsidian，进入设置 → 第三方插件，启用 MT4 Trade Journal。
 
-② MT4
-点 File → Open Data Folder，把安装包 mt4 文件夹中的 MT4JournalBridge.mq4
-复制进数据目录的 MQL4/Experts。用 MetaEditor 打开该副本并点 Compile（F7）。
-确认 0 errors。回到 MT4，点 View → Navigator，在左边 Expert Advisors
-上右键 Refresh，把 MT4JournalBridge 拖到未挂其他 EA 的常用图表。
-保持图表打开。无需开启自动交易、实盘交易权限、DLL 或 WebRequest。
+2  挂载 MT4 采集器
+在 MT4 点 File → Open Data Folder。
+把本包 mt4 目录下的 MT4JournalBridge.mq4 复制进 MQL4/Experts。
+用 MetaEditor 打开复制后的文件，点 Compile，确认 0 errors。
+回到 MT4，点 View → Navigator，右键 Expert Advisors → Refresh。
+把 MT4JournalBridge 拖到没有其他 EA 的图表上，保持图表打开。
+无需开启自动交易、DLL 或 WebRequest。已挂载采集器 1.04 的用户可跳过本步。
 
-③ 连接
-Obsidian 设置 → MT4 Trade Journal → 自动发现并导入。
-找不到时，手动填上面数据目录内 MQL4/Files/MT4JournalBridge 的 Mac 路径。
-如需历史记录，连接前先设置“首次导入起始日”，并让 MT4 加载对应账户历史。
-默认从首次同步的服务器日期开始，采集器默认回看 30 天。
+3  在 Obsidian 选择终端
+首次打开按引导操作，或进入 设置 → MT4 Trade Journal → 连接 MT4。
+先点“查找 MT4 终端”，核对目录后再点对应的“连接”。该目录所有账号都会导入。
+如需补录历史，连接前请设置首次导入起始日，并在 MT4 加载所需的账户历史。
+默认从首次同步的服务器日期开始。没有交易活动时不会自动创建空日记。
 
-④ 核对
-打开交易侧栏，先看能否识别模拟账户，再用已有记录核对“交易日志”文件夹。
-无交易就不会自动生成日记，无需为了测试特意开仓。可点“立即同步”核对是否重复。
+找不到终端时，在 MT4 点 File → Open Data Folder，复制实际数据文件夹路径。
+Windows 资源管理器选中地址栏，按 Ctrl+C。便携版和券商定制版也适用。
+macOS 在 Finder 选中目录，按 Option+Command+C。请使用 Mac 本机路径。
+在引导页展开“没有找到？粘贴 MT4 数据文件夹路径”，贴入并点击“连接”。
 
-插件不联网、不要求输入交易密码，不执行交易。MT4 自身仍会连接经纪商。
-采集器在本机写出账号、订单和行情。插件读取这些数据，回放还可能读取本机
-MT4 的 .hst 历史行情。笔记、图片、插件缓存和采集目录都可能含有隐私，
-云盘与同步工具可能复制它们。卸载不清除这些文件。反馈问题请发脱敏文字。
+4  日常使用
+交易侧栏显示账号、同步状态和日记入口。默认每 2 秒检查一次，可点击“立即同步”。
+从公开版 0.9.3 升级无需更换采集器。手动更新时，退出 Obsidian 后仅替换
+main.js、manifest.json、styles.css，保留 data.json 和日记。
+0.9.2 早期试用者请先备份，并按项目主页说明更名旧目录。
 
-下载更新和反馈
-https://github.com/ArtemisLin/mt4-trade-journal-mac/releases/latest
-https://github.com/ArtemisLin/mt4-trade-journal-mac/issues
-
-从 0.9.2 升级，请先停用旧版并退出 Obsidian，备份 data.json 与日记。
-在 .obsidian/plugins/ 内将 mt4-trade-journal-mac 更名为 metatrader-journal-mac。
-若已有同名目录请勿覆盖。更新后重新启用，勿同时运行两个版本。
-本次无需更新 MT4 采集器。
-
-日常升级前退出 Obsidian，只替换 main.js、manifest.json、styles.css，
-保留本地 data.json 和日记。采集器是否需要更新请查阅对应版本说明。
+本工具不下单、不收集遥测。MT4 自身连接经纪商。插件读取所选目录中的 JSON，
+回放还可能读取 MT4 的 .hst 行情。账号、路径与交易记录会明文保存，注意云同步。
+请勿公开个人数据。反馈请使用虚构示例。
+https://github.com/ArtemisLin/mt4-trade-journal-mac

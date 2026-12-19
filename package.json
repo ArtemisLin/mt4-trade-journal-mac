@@ -1,11 +1,11 @@
 {
   "name": "metatrader-journal-mac",
-  "version": "0.9.3",
+  "version": "0.10.0",
   "private": true,
-  "description": "Turn local MetaTrader 4 records into daily trade journals with interactive chart replay on macOS. Requires a separate read-only MT4 companion. Chinese interface.",
+  "description": "Turn local MetaTrader 4 trades into daily notes with chart replay on Windows and macOS. A separate read-only MT4 companion is required. Chinese interface.",
   "scripts": {
     "build": "node build.mjs",
-    "test": "node build.mjs && node --check main.js && node --test tests/*.test.cjs",
+    "test": "node build.mjs && node --check main.js && node --test tests/desktop.test.cjs tests/plugin.test.cjs tests/runtime.test.cjs",
     "check": "node --check main.js",
     "package": "npm test && python3 package-release.py"
   },

@@ -3,7 +3,7 @@
 // All rendering is local. MT4 timestamps use the broker's raw clock throughout.
 const ink = '#162b40', muted = '#586d80';
 const colors = { entry: '#165bc4', sl: '#be3939', tp: '#00785c', exit: '#7939ae' };
-const fontFamily = 'Arial, "PingFang SC", "Hiragino Sans GB", sans-serif';
+const fontFamily = 'Arial, "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", sans-serif';
 function line(ctx, points, color, weight, dash = []) {
   ctx.beginPath(); ctx.setLineDash(dash); ctx.strokeStyle = color; ctx.lineWidth = weight;
   for (const [i, [x, y]] of points.entries()) i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);

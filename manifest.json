@@ -1,9 +1,9 @@
 {
   "id": "metatrader-journal-mac",
   "name": "MT4 Trade Journal",
-  "version": "0.9.3",
+  "version": "0.10.0",
   "minAppVersion": "1.7.2",
-  "description": "Turn local MetaTrader 4 records into daily trade journals with interactive chart replay on macOS. Requires a separate read-only MT4 companion. Chinese interface.",
+  "description": "Turn local MetaTrader 4 trades into daily notes with chart replay on Windows and macOS. A separate read-only MT4 companion is required. Chinese interface.",
   "author": "Gu Yu",
   "isDesktopOnly": true
 }

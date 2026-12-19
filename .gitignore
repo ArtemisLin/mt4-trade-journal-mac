@@ -28,3 +28,9 @@
 !/.github/ISSUE_TEMPLATE/
 !/.github/ISSUE_TEMPLATE/feedback.md
 !/.github/PULL_REQUEST_TEMPLATE.md
+!/.gitattributes
+!/src/bridge.cjs
+!/tests/desktop.test.cjs
+!/.github/workflows/
+!/.github/workflows/desktop-tests.yml
+!/package-lock.json

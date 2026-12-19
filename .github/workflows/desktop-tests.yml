@@ -1,0 +1,29 @@
+name: Desktop tests
+on:
+  push:
+    branches: [main, 'desktop-support-*']
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  desktop:
+    name: Test on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Build and test with synthetic MT4 files
+        run: npm test
+      - name: Verify the offline package
+        run: python package-release.py

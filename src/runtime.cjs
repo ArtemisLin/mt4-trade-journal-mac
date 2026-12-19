@@ -1,5 +1,6 @@
 'use strict';
 
+const bridge = typeof journalBridge === 'undefined' ? require('./bridge.cjs') : journalBridge;
 const chart = typeof journalChart === 'undefined' ? require('./chart.cjs') : journalChart;
 const replay = typeof journalReplay === 'undefined' ? require('./replay.cjs') : journalReplay;
 const { Buffer } = require('node:buffer');
@@ -270,7 +271,8 @@ function screenshotVersion(stat) {
 }
 
 async function readReviewPacket(fs, filename, previous) {
-  const file = await fs.open(filename, O_RDONLY | O_NOFOLLOW);
+  if (!(await fs.lstat(filename)).isFile()) throw new Error('请选择普通行情文件。');
+  const file = await fs.open(filename, O_RDONLY | (O_NOFOLLOW || 0));
   try {
     const stat = await file.stat();
     if (!stat.isFile() || stat.size < 2 || stat.size > 2 * 1024 * 1024) throw new Error('回放行情文件大小异常。');
@@ -323,7 +325,7 @@ function insertQuickNote(content, text, stamp, context = '', ticket = '') {
 class SyncCoordinator {
   constructor({ vault, fs, path, core, settings, accounts = {}, persist = async () => {}, now = () => Date.now(), renderReview = chart.render }) {
     Object.assign(this, { vault, fs, path, core, settings, accounts, persist, now, renderReview });
-    this.fileVersions = new Map(); this.dirtyDays = new Set(); this.dirtyTrades = new Set();
+    this.sourceFiles = new Map(); this.fileVersions = new Map(); this.dirtyDays = new Set(); this.dirtyTrades = new Set();
     this.stateDirty = assignAccountFolders(accounts);
     for (const account of listAccounts(accounts)) for (const record of Object.values(account.records || {})) {
       if (isExecutedTrade(record) && (!settings.startDate || !record.close_time || record.openDay >= settings.startDate || record.closeDay >= settings.startDate)) this.markTrade(account.source.id, record.ticket);
@@ -365,7 +367,7 @@ class SyncCoordinator {
     if (!record.close_time) throw new Error('这笔订单尚未确认平仓。');
     let fallback=null,problem=null;
     for (const dir of new Set(this.settings.sourceDirs || [])) {
-      if (!this.path.isAbsolute(dir)) continue;
+      if (!bridge.localPath(this.path, dir)) continue;
       let packet=null;
       try {
         const filename=this.path.join(dir,'h1-'+sourceId+'-'+ticket+'-'+record.close_time+'.json');
@@ -470,9 +472,10 @@ class SyncCoordinator {
     this.errors = []; this.warnings = [];
     const result = { inserted: 0, updated: 0, unchanged: 0, readFiles: 0, writtenDays: 0, writtenTrades: 0, writtenScreenshots: 0, missingDirs: 0 };
     const snapshots = [];
+    const present = new Set();
     const reviews = [];
     for (const directory of [...new Set(this.settings.sourceDirs || [])]) {
-      if (!this.path.isAbsolute(directory)) { this.errors.push('采集目录必须是绝对路径：' + directory); continue; }
+      if (!bridge.localPath(this.path, directory)) { this.errors.push('采集目录必须是绝对路径：' + directory); continue; }
       let names;
       try { names = await this.fs.readdir(directory, { withFileTypes: true }); }
       catch (error) { if (error.code === 'ENOENT') result.missingDirs++; else this.errors.push('无法读取采集目录：' + error.message); continue; }
@@ -488,15 +491,18 @@ class SyncCoordinator {
         }
         if (!/^mt4-journal-[a-zA-Z0-9_-]+\.json$/.test(entry.name)) continue;
         try {
-          const stat = await this.fs.stat(filename);
+          present.add(filename);
+          const stat = await this.fs.lstat(filename);
+          if (!stat.isFile()) continue;
           if (stat.size > 32 * 1024 * 1024) throw new Error('快照超过 32 MB，已跳过。');
           const version = stat.mtimeMs + ':' + stat.size;
-          if (!forceRead && this.fileVersions.get(filename) === version) continue;
+          if (!forceRead && this.sourceFiles.has(filename) && this.fileVersions.get(filename) === version) continue;
           snapshots.push({ filename, version, snapshot: this.core.parseSnapshot(await this.fs.readFile(filename, 'utf8')) });
           result.readFiles++;
         } catch (error) { this.errors.push(entry.name + '：' + error.message); }
       }
     }
+    for (const file of this.sourceFiles.keys()) if (!present.has(file)) this.sourceFiles.delete(file);
     snapshots.sort((a, b) => a.snapshot.captured_at_utc - b.snapshot.captured_at_utc);
     if (!this.settings.startDate && snapshots.length) this.settings.startDate = new Date(snapshots[snapshots.length - 1].snapshot.server_time * 1000).toISOString().slice(0, 10);
     for (const { filename, version, snapshot } of snapshots) {
@@ -511,6 +517,7 @@ class SyncCoordinator {
         for (const key of ['inserted', 'updated', 'unchanged']) result[key] += merged[key] || 0;
         for (const day of merged.changedDays || []) if (!this.settings.startDate || day >= this.settings.startDate) this.markDay(day, snapshot.source.id);
         this.warnings.push(...(merged.warnings || [])); this.fileVersions.set(filename, version);
+        this.sourceFiles.set(filename, snapshot.source.id);
       } catch (error) { this.errors.push('快照没有入库：' + error.message); }
     }
     if (assignAccountFolders(this.accounts)) this.stateDirty = true;
