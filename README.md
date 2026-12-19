@@ -6,6 +6,8 @@ Turn MetaTrader 4 orders into daily Markdown notes with in-note chart replay. Fo
 
 [下载 Mac 最新版 ZIP](https://github.com/ArtemisLin/mt4-trade-journal-mac/releases/latest/download/MT4-Trade-Journal-Mac.zip) · [查看更新](https://github.com/ArtemisLin/mt4-trade-journal-mac/releases) · [反馈问题](https://github.com/ArtemisLin/mt4-trade-journal-mac/issues/new/choose) · [参与开发](./CONTRIBUTING.md)
 
+[中文安装说明](#安装) · [English installation](#installation) · [Usage](#usage)
+
 ## 先看隐私与权限
 
 - 这套工具免费，无需注册插件账户、输入交易密码或配置 API。使用时需要本机 MT4 已连接自己的交易账户。采集器只读交易，不下单、不改仓。插件和采集器均不提供联网、遥测、云端分析或自动安装功能。MT4 自身仍需连接经纪商。
@@ -56,6 +58,25 @@ Turn MetaTrader 4 orders into daily Markdown notes with in-note chart replay. Fo
 - 首次观察到的图表周期可手动修正。止盈和止损的变更从每组首条起算，5 分钟以内归为一组，保留每个可跳转的时刻。离线或采集间隔内的操作可能缺失。
 - 停止使用时，在 MT4 图表移除本采集器，在 Obsidian 停用本插件。若要清理数据，请先备份手记，再分别检查采集目录、插件缓存和交易日志，尤其注意独立同步或备份中的副本。
 - 反馈问题时请只提供版本、复现步骤和脱敏错误文字。不要发送真实截图、日志、data.json、终端目录或交易明细。
+
+## Installation
+
+MT4 Trade Journal runs on macOS with the desktop edition of Obsidian and a local MetaTrader 4 terminal. The interface is in Chinese. The plugin groups trades by account and server date, keeps personal notes beside each order and draws replay charts from local price data.
+
+1. Start with a local test vault with sync off. Download the [Mac ZIP](https://github.com/ArtemisLin/mt4-trade-journal-mac/releases/latest/download/MT4-Trade-Journal-Mac.zip). Extract it and copy the entire `metatrader-journal-mac` folder into `.obsidian/plugins/` in your vault. Restart Obsidian and enable **MT4 Trade Journal** under **Settings → Community plugins**. If you installed the plugin from the community directory, skip this step.
+2. In MT4, select **File → Open Data Folder**. Copy [MT4JournalBridge.mq4](./mt4/MT4JournalBridge.mq4) into `MQL4/Experts`. This separate companion is also included in the Mac ZIP. Open that copy in MetaEditor and select **Compile**. The community installer only installs the Obsidian files.
+3. In MT4, open **View → Navigator**, refresh **Expert Advisors**, and attach **MT4JournalBridge** to a chart without another EA. Keep it open. The companion needs no live trading permissions, DLL imports or WebRequest access.
+4. In the plugin settings, enter the absolute Mac path to `MQL4/Files/MT4JournalBridge` in the MT4 data folder. Connecting imports every account in that folder. Automatic discovery is optional and connects all folders it finds. Use a demo account first.
+
+## Usage
+
+Open the journal sidebar and select an account. Choose **立即同步** to sync now or let the plugin check automatically. By default, imports start on the first snapshot’s server date. To backfill, first load the relevant history in MT4 and set **首次导入起始日** to an earlier date. The companion exports the last 30 days by default.
+
+Find your note under **交易日志** and write below an order in the review area. Keep the automatic section markers intact. Dates without trading activity stay empty unless you add a manual note. The journal preserves previous accounts when you switch terminals or logins. Only the connected account receives fresh data.
+
+For closed trades, open Reading view or Live Preview and select H1, H4 or D1. The replay depends on local history. It cannot recover missing changes or reproduce a historical screen exactly. Recorded stop-loss and take-profit changes within five minutes of the first change in a group count as one adjustment.
+
+Account numbers, order details, local paths and charts may be stored in plain text. Review sync and backup settings before connecting. For public bug reports, use invented examples and omit private files, account numbers, screenshots and logs.
 
 ## 从源码构建
 
