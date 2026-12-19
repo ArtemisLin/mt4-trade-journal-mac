@@ -1,0 +1,139 @@
+.mt4-journal { padding: 14px; }
+.mt4-journal h2 { margin-top: 4px; }
+.mt4-journal-muted { color: var(--text-muted); font-size: var(--font-small); line-height: 1.65; }
+.mt4-journal-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+.mt4-journal-account { border: 1px solid var(--background-modifier-border); border-radius: 10px; padding: 12px; margin: 10px 0; }
+.mt4-journal-account p { margin: 8px 0; font-size: var(--font-small); }
+.mt4-journal-account small { color: var(--text-muted); }
+.mt4-journal-badge { display: inline-block; margin-left: 8px; padding: 1px 7px; border-radius: 5px; font-size: 11px; background: var(--background-secondary); color: var(--text-muted); }
+.mt4-journal-badge.live { color: var(--text-warning); border: 1px solid var(--text-warning); }
+.mt4-journal-error { border-left: 3px solid var(--text-error); padding: 8px 12px; font-size: var(--font-small); color: var(--text-error); }
+.mt4-journal-error p { overflow-wrap: anywhere; }
+.mt4-journal-quick-text { width: 100%; resize: vertical; min-height: 140px; margin: 12px 0; }
+.mt4-journal-paths { width: 360px; max-width: 100%; font-family: var(--font-monospace); font-size: 11px; }
+.mt4-journal-status { cursor: pointer; }
+
+.modal.mt4-replay-modal { width: min(1160px, 94vw); max-width: 96vw; max-height: 94vh; }
+.mt4-replay-modal .modal-content { display: flex; flex-direction: column; gap: 10px; font-variant-numeric: tabular-nums; overflow-y: auto; }
+.mt4-replay-modal .modal-content > * { flex-shrink: 0; }
+.mt4-replay-row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.mt4-replay-row:first-child { padding-right: 30px; font-size: 1.08em; }
+.mt4-replay-row button[aria-pressed="true"] { color: var(--text-on-accent); background: var(--interactive-accent); }
+.mt4-replay-row button[hidden] { display: none; }
+.mt4-replay-stage canvas { display: block; width: 100%; height: auto; max-height: 54vh; object-fit: contain; border-radius: 7px; }
+.mt4-replay-panel input.mt4-replay-slider { width: calc(100% - 12px); margin: 6px; }
+.mt4-replay-panel input[type="datetime-local"] { font: inherit; padding: 4px 7px; color: var(--text-normal); border: 1px solid var(--background-modifier-border); border-radius: 5px; background: var(--background-primary); }
+.mt4-replay-foot { border-top: 1px solid var(--background-modifier-border); padding-top: 12px; }
+.mt4-replay-status { color: var(--text-accent); font-size: var(--font-small); overflow-wrap: anywhere; }
+
+.mt4-replay-inline {
+  display: flex; flex-direction: column; gap: 9px; min-width: 0; width: 100%;
+  margin: 10px 0 16px; padding: 12px; box-sizing: border-box;
+  border: 1px solid var(--background-modifier-border); border-radius: 12px;
+  font-variant-numeric: tabular-nums; line-height: 1.4; white-space: normal;
+  font-family: var(--font-interface); font-size: var(--font-ui-small);
+  background: var(--background-primary);
+}
+.mt4-replay-inline .mt4-replay-row { gap: 6px; }
+.mt4-replay-inline .mt4-replay-row:first-child { font-size: inherit; padding-right: 0; }
+.mt4-replay-inline button { font-size: var(--font-ui-small); min-height: 26px; height: auto; padding: 5px 9px; cursor: pointer; }
+.mt4-replay-inline .mt4-replay-row button:disabled { opacity: 0.45; cursor: default; }
+.mt4-replay-inline .mt4-replay-expand { margin-left: auto; }
+.mt4-replay-inline .mt4-journal-muted { font-size: var(--font-ui-smaller); line-height: 1.5; }
+.mt4-replay-inline .mt4-replay-inline-stage canvas, .mt4-replay-inline .mt4-replay-saved { display: block; width: 100%; height: auto; max-height: none; border-radius: 6px; margin: 0; }
+.mt4-replay-inline .mt4-replay-slider { cursor: pointer; }
+.mt4-replay-events {
+  display: grid; gap: 6px; container-type: inline-size;
+  line-height: 1.4; font-size: var(--font-ui-small); min-width: 0;
+}
+.mt4-replay-events .mt4-replay-bookends {
+  gap: 6px; padding: 0; font-size: inherit;
+}
+.mt4-replay-count { margin-left: auto; font-weight: 600; color: var(--text-normal); }
+.mt4-replay-bookends:only-child .mt4-replay-count { color: var(--text-muted); font-weight: 400; }
+.mt4-replay-group {
+  display: grid; grid-template-columns: 6.2em minmax(0,1fr); gap: .55em;
+  align-items: start; border-top: 1px solid var(--background-modifier-border); padding-top: 6px;
+}
+.mt4-replay-ordinal { font-weight: 600; line-height: 26px; color: var(--text-muted); }
+.mt4-replay-events .mt4-replay-changes { gap: 5px; min-width: 0; }
+.mt4-replay-events button {
+  font-size: inherit; font-variant-numeric: tabular-nums; min-height: 26px;
+  height: auto; padding: 4px 8px; max-width: 100%; flex-wrap: wrap; gap: .35em;
+  cursor: pointer; white-space: normal; box-sizing: border-box;
+}
+.mt4-replay-events .mt4-replay-time { font-size: .9em; white-space: nowrap; }
+.mt4-replay-events button[aria-pressed="false"] .mt4-replay-time { color: var(--text-muted); }
+@container (max-width: 26em) {
+  .mt4-replay-count { flex-basis: 100%; margin: 0; }
+  .mt4-replay-group { grid-template-columns: minmax(0,1fr); gap: 3px; }
+  .mt4-replay-ordinal { line-height: 1.5; }
+}
+.mt4-replay-inline .mt4-replay-foot { padding-top: 9px; }
+.mt4-replay-inline .mt4-replay-status:empty { display: none; }
+.mt4-replay-loading { display: grid; place-items: center; aspect-ratio: 2.09; color: var(--text-muted); }
+
+/* Journal facts only. Use the vault's foreground, typeface and spacing.
+   No whole-vault selectors, no color encoding on editable review text. */
+.mt4-f-block {
+  display: block; width: 100%; min-width: 0; box-sizing: border-box;
+  container-type: inline-size; white-space: normal; line-height: 1.55;
+  color: var(--text-normal); font-family: var(--font-text);
+  font-size: var(--font-text-size, 16px); font-variant-numeric: tabular-nums;
+  user-select: text; -webkit-user-select: text; cursor: text; overflow-wrap: anywhere;
+}
+.mt4-f-block .mt4-f-label, .mt4-f-block .mt4-f-time, .mt4-f-block .mt4-f-lots,
+.mt4-f-block .mt4-f-asof, .mt4-f-block .mt4-f-fees {
+  color: var(--text-muted); font-size: .86em; font-weight: 400;
+}
+.mt4-f-totals, .mt4-f-cap, .mt4-f-path, .mt4-f-risk, .mt4-f-asset,
+.mt4-f-pnl, .mt4-f-count, .mt4-f-limit, .mt4-f-leg {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: .25em .6em;
+}
+.mt4-f-totals {
+  align-items: center; padding: .72em 1em; gap: .4em 1.45em;
+  background: var(--background-secondary); border-radius: 8px;
+  background: color-mix(in srgb, var(--text-normal) 5%, transparent);
+}
+.mt4-f-day .mt4-f-pnl { margin-right: auto; }
+.mt4-f-day .mt4-f-amount { font-size: 1.32em; }
+.mt4-f-number, .mt4-f-price { font-weight: 600; }
+.mt4-f-amount, .mt4-f-symbol { font-size: 1.1em; font-weight: 650; }
+.mt4-f-amount, .mt4-f-time, .mt4-f-number, .mt4-f-price { white-space: nowrap; }
+.mt4-f-gain { color: #237150; }
+.mt4-f-loss { color: #aa3e37; }
+.theme-dark .mt4-f-gain { color: #86d3b1; }
+.theme-dark .mt4-f-loss { color: #ff998a; }
+.mt4-f-trade { padding: 0 0 .2em; }
+.mt4-f-cap { justify-content: space-between; margin-bottom: .5em; gap: .3em 1em; }
+.mt4-f-asset { gap: .25em .8em; }
+.mt4-f-side { font-size: .88em; font-weight: 550; }
+.mt4-f-pending { color: var(--text-muted); font-size: .87em; }
+.mt4-f-path { gap: .25em 1.15em; }
+.mt4-f-arrow { color: var(--text-muted); }
+.mt4-f-risk { margin-top: .38em; gap: .3em 1.3em; }
+.mt4-f-limit-value { font-size: .93em; }
+.mt4-f-asof { font-size: .8em; }
+.mt4-f-fees { display: block; margin-top: .22em; }
+.markdown-source-view.mod-cm6 .cm-line:is(.mt4-f-ticket,.mt4-f-overview),
+.markdown-source-view.mod-cm6 .cm-line:is(.mt4-f-ticket,.mt4-f-overview) .cm-header-2,
+.markdown-rendered h2:is(.mt4-f-ticket,.mt4-f-overview) {
+  --h2-size: 1.04em;
+  font-size: var(--font-text-size, 16px) !important; font-weight: 600; letter-spacing: .02em; font-style: normal;
+  color: var(--text-muted); font-variant-numeric: tabular-nums;
+  text-decoration: none; box-shadow: none; border-bottom: none !important;
+  padding-bottom: 0; margin-top: 0;
+}
+.markdown-source-view.mod-cm6 .cm-line.mt4-f-ticket,
+.markdown-rendered h2.mt4-f-ticket {
+  border-top: 1px solid var(--background-modifier-border); padding-top: .75em;
+}
+.markdown-rendered h2:is(.mt4-f-ticket,.mt4-f-overview) { margin-top: 1.5em; margin-bottom: .6em; }
+.mt4-f-block .mt4-f-asof { font-size: .8em; margin-left: -.9em; }
+@container (max-width: 31em) {
+  .mt4-f-day .mt4-f-pnl { flex-basis: 100%; }
+  .mt4-f-path { flex-direction: column; }
+  .mt4-f-arrow { display: none; }
+  .mt4-f-block .mt4-f-asof { margin-left: 0; }
+  .mt4-f-leg { gap: .2em .65em; }
+}

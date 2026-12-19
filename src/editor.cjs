@@ -1,0 +1,126 @@
+'use strict';
+const layout=typeof journalLayout==='undefined' ? require('./layout.cjs') : journalLayout;
+
+// Only exact, standalone machine lines. Personal comments, pasted HTML,
+// examples in fenced code and everything outside the daily notes stay visible.
+const instructions = new Set([
+  '可在这里粘贴入场/离场截图；事后补图请注明。',
+  '不指定订单号的速记写在这里；指定订单号会写到当天对应交易下。',
+  '可留空。'
+]);
+const technical = /^mt4-journal:(?:auto:(?:start|end)|trade:\d+:(?:auto:(?:start|end)|end)|(?:h1-review|close-shot):[\w-]+:\d+:\d+|frame:[\w-]+:\d+:(?:H1|H4|D1):\d+|imported:\.obsidian\/mt4-trade-journal-backups\/[^<>\r\n]+\.md|legacy-link:[^<>\r\n]+\.md|migrated:v2)$/;
+function generatedLine(line) {
+  const m=/^ {0,3}<!--[ \t]+([^<>\r\n]+?)[ \t]+-->[ \t]*$/.exec(line);
+  return !!m && (instructions.has(m[1]) || technical.test(m[1]));
+}
+function hiddenRegions(doc,visit) {
+  const ranges=[];
+  let fence=null, hasStart=false, hasEnd=false, region=null;
+  for (let n=1;n<=doc.lines;n++) {
+    const line=doc.line(n), text=line.text;
+    const mark=/^ {0,3}(\x60{3,}|~{3,})(.*)$/.exec(text);
+    if (fence) {
+      if (mark && mark[1][0]===fence[0] && mark[1].length>=fence.length && !mark[2].trim()) fence=null;
+      continue;
+    }
+    if (mark) { fence=mark[1]; region=null; continue; }
+    if (visit) visit(line);
+    if (generatedLine(text)) {
+      if (text.includes('mt4-journal:auto:start')) hasStart=true;
+      if (text.includes('mt4-journal:auto:end')) hasEnd=true;
+      if (region) region.to=line.to;
+      else { region={from:line.from,to:line.to}; ranges.push(region); }
+    } else if (region && !text && n<doc.lines && /:end -->$/.test(doc.lineAt(region.to).text) && !doc.line(n+1).text) {
+      // Older versions left two blank lines per order before the diary footer.
+      let next=n+1;
+      while (next<=doc.lines && !doc.line(next).text) next++;
+      if (next<=doc.lines && doc.line(next).text==='## 盘中速记') {
+        region.to=doc.line(next-2).to;
+        n=next-2;
+      }
+      region=null;
+    } else if (region && !text && n<doc.lines && doc.line(n+1).text) {
+      // One template gap after a hidden line. Leave the blank *before* it
+      // editable, especially under the two free-form headings.
+      const previous=doc.lineAt(region.from).number-1;
+      if (previous>0 && doc.line(previous).text==='') region.to=line.to;
+      region=null;
+    } else region=null;
+  }
+  return hasStart && hasEnd ? ranges : [];
+}
+function presentation(doc,widgets,headings) {
+  let summary=false;
+  return hiddenRegions(doc,line=>{
+    if (line.text==='<!-- mt4-journal:auto:start -->') summary=true;
+    if (line.text==='<!-- mt4-journal:auto:end -->') summary=false;
+    if (line.text.startsWith('## ')) {
+      const cls=layout.headingClass(line.text.slice(3));
+      if (cls) headings.push({from:line.from,cls});
+    }
+    if (summary && line.text.startsWith('今日已实现净盈亏：')) {
+      const data=layout.parseFacts([line.text]);
+      if (data) widgets.push({from:line.from,to:line.to,data});
+    }
+    if (!/^<!-- mt4-journal:trade:\d+:auto:start -->$/.test(line.text)) return;
+    const rows=[];
+    for (let n=line.number+1;n<=doc.lines && rows.length<4;n++) {
+      const row=doc.line(n);
+      if (!row.text.trim()) break;
+      rows.push(row.text);
+    }
+    const data=layout.parseFacts(rows);
+    if (data?.kind==='trade') widgets.push({from:doc.line(line.number+1).from,to:doc.line(line.number+rows.length).to,data});
+  });
+}
+function makeEditorExtension({StateField,EditorState,EditorView,Decoration,WidgetType,editorInfoField,editorLivePreviewField,isJournal}) {
+  class FactWidget extends (WidgetType || class {}) {
+    constructor(data,day) { super(); this.data=data; this.day=day; }
+    eq(other) { return this.day===other.day && JSON.stringify(this.data)===JSON.stringify(other.data); }
+    toDOM(view) { return layout.renderFacts(view.dom.ownerDocument,this.data,this.day); }
+  }
+  const locate=state=>{
+    if (!state.field(editorLivePreviewField,false)) return '';
+    const path=state.field(editorInfoField,false)?.file?.path;
+    return path && isJournal(path) ? path : '';
+  };
+  const build=(state,path)=>{
+    const widgets=[],headings=[];
+    const regions=path ? presentation(state.doc,widgets,headings) : [];
+    const blocks=regions.map(({from,to})=>Decoration.replace({block:true}).range(from,to));
+    if (regions.length && WidgetType) {
+      for (const {from,to,data} of widgets) {
+        blocks.push(Decoration.replace({block:true,widget:new FactWidget(data,path.slice(-13,-3))}).range(from,to));
+        regions.push({from,to});
+      }
+    }
+    const atomic=Decoration.set(blocks,true);
+    const titles=regions.length && Decoration.line ? headings.map(({from,cls})=>Decoration.line({class:cls}).range(from)) : [];
+    return {path,regions,atomic,marks:titles.length ? Decoration.set([...blocks,...titles],true) : atomic};
+  };
+  const field=StateField.define({
+    create:state=>build(state,locate(state)),
+    update(value,tr) {
+      const path=locate(tr.state);
+      return value.path===path && (!path || !tr.docChanged) ? value : build(tr.state,path);
+    },
+    provide:self=>[
+      EditorView.decorations.from(self,value=>value.marks),
+      EditorView.atomicRanges.of(view=>view.state.field(self).atomic)
+    ]
+  });
+  // Atomic regions make arrow keys skip hidden text. Don't let a single
+  // Backspace/Delete silently erase the marker that bounds the next order.
+  const guard=EditorState.changeFilter.of(tr=>{
+    if (!tr.docChanged || !tr.isUserEvent('delete') || !tr.startState.selection.main.empty) return true;
+    const {regions}=tr.startState.field(field);
+    if (!regions.length) return true;
+    let safe=true;
+    tr.changes.iterChangedRanges((from,to)=>{
+      if (regions.some(r=>from<=r.to && to>=r.from)) safe=false;
+    });
+    return safe;
+  });
+  return [field,guard];
+}
+module.exports={generatedLine,hiddenRegions,presentation,makeEditorExtension};

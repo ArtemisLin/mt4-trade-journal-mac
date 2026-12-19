@@ -1,0 +1,264 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const os = require('node:os');
+const vm = require('node:vm');
+const core = require('../src/core.cjs');
+const { dailyPath, tradePath } = require('../src/runtime.cjs');
+
+function snapshot({ id = 'demo-account', type = 'demo', login = '12345', empty = false, capture = Math.floor(Date.now() / 1000) } = {}) {
+  const server = capture + 120 * 60;
+  return {
+    schema_version: 1, complete: true,
+    source: { id, terminal_id: 'test-mac', login, server: type === 'live' ? 'Live-Server' : 'Demo-Server', broker: 'Synthetic Broker', account_type: type, currency: 'USD' },
+    captured_at_utc: capture, server_time: server, server_utc_offset_minutes: 120, connected: true,
+    history: { lookback_days: 30, loaded_count: 0, exported_count: 0, earliest_close_time: 0 },
+    orders: empty ? [] : [{ ticket: '1001', type: 'buy', symbol: 'XAUUSD', lots: 0.1,
+      open_time: server, close_time: 0, open_price: 2600, close_price: 0,
+      stop_loss: 2590, take_profit: 2620, profit: 0, commission: -2, swap: 0, comment: '', magic: 0 }],
+    warnings: []
+  };
+}
+
+async function loadBundle(t, accounts = {}, fresh = false) {
+  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'mt4-plugin-load-'));
+  t.after(() => fs.rm(scratch, { recursive: true, force: true }));
+  const processors = new Map(), files = new Map(), folders = new Set(), commands = [], notices = [];
+  let layoutReady, savedData, opened, openedSubpath, intervals = 0;
+  const vault = {
+    adapter: { exists: async name => files.has(name) || folders.has(name), read: async name => files.get(name) },
+    getAbstractFileByPath: name => files.has(name) ? { path: name, extension: 'md' } : null,
+    getMarkdownFiles: () => [...files.keys()].filter(name => name.endsWith('.md')).map(name => ({ path: name, extension: 'md' })),
+    read: async file => files.get(file.path),
+    createFolder: async name => folders.add(name),
+    create: async (name, text) => { if (files.has(name)) throw new Error('File exists'); files.set(name, text); return { path: name, extension: 'md' }; },
+    process: async (file, transform) => { files.set(file.path, transform(files.get(file.path))); }
+  };
+  const workspace = {
+    onLayoutReady: callback => { layoutReady = callback; }, getLeavesOfType: () => [],
+    getLeaf: () => ({ openFile: async file => { opened = file.path; openedSubpath = ''; } }),
+    openLinkText: async link => { const index = link.indexOf('#'); opened = (index < 0 ? link : link.slice(0, index)) + '.md'; openedSubpath = index < 0 ? '' : link.slice(index); }
+  };
+  class Plugin {
+    constructor() { this.app = { vault, workspace }; }
+    async loadData() { if (fresh) return null; return { settings: { sourceDirs: [scratch], journalFolder: '日志', templatePath: '', autoCreateToday: true,
+      journalLayoutVersion: 2, tradeNotesEnabled: true, tradeTemplatePath: '', dailyIndexTemplatePath: '', startDate: '', timeZone: 'UTC' }, accounts }; }
+    async saveData(data) { savedData = data; }
+    registerView() {}
+    registerMarkdownCodeBlockProcessor(lang,fn) { processors.set(lang,fn); }
+    addSettingTab() {}
+    addRibbonIcon() {}
+    addStatusBarItem() { return { addClass() {}, addEventListener() {}, setText() {} }; }
+    addCommand(command) { commands.push(command); }
+  }
+  const obsidian = { Plugin, PluginSettingTab: class {}, Setting: class {}, ItemView: class {}, Modal: class {}, MarkdownRenderChild: class { constructor(el) { this.containerEl=el; } },
+    Notice: class { constructor(message) { notices.push(message); } }, Platform: { isDesktopApp: true } };
+  const context = {
+    module: { exports: {} }, require: name => {
+      if (name === 'obsidian') return obsidian;
+      if (fresh && name === 'node:os') return { homedir() { assert.fail('unexpected home folder scan'); } };
+      return require(name);
+    },
+    process: { platform: 'darwin' }, console,
+    window: { setInterval() { intervals++; return intervals; }, clearInterval() {} }, setTimeout
+  };
+  vm.runInNewContext(await fs.readFile(path.join(__dirname, '../main.js'), 'utf8'), context);
+  const plugin = new context.module.exports();
+  await plugin.onload();
+  assert.equal(typeof layoutReady, 'function');
+  layoutReady();
+  await plugin.coordinator.running;
+  t.after(() => plugin.onunload());
+  return { plugin, files, commands, notices, scratch, processors,
+    get savedData() { return savedData; }, get opened() { return opened; }, get openedSubpath() { return openedSubpath; } };
+}
+
+test('the shipped bundle waits for account identity, then creates and opens that account daily note via Vault APIs', async t => {
+  const f = await loadBundle(t);
+  for (const id of ['open-today', 'quick-note', 'sync-now', 'open-panel']) assert.ok(f.commands.some(command => command.id === id));
+  assert.equal(f.files.size, 0, 'an unconnected plugin must not create an ownerless daily note');
+  await f.plugin.openToday();
+  assert.equal(f.files.size, 0);
+  assert.equal(f.opened, undefined);
+
+  const received = snapshot();
+  await fs.writeFile(path.join(f.scratch, 'mt4-journal-demo-account.json'), JSON.stringify(received));
+  await f.plugin.syncNow();
+  const account = f.plugin.coordinator.accounts['demo-account'];
+  const day = f.plugin.currentDay('demo-account');
+  const target = dailyPath(f.plugin.settings, day, account);
+  assert.match(target, /^日志\/模拟账户-12345\/\d{4}-\d{2}-\d{2}\.md$/);
+  assert.equal(f.files.size, 1, 'one daily file contains both automatic facts and the trade review');
+  assert.match(f.files.get(target), /## 订单 1001/);
+  assert.doesNotMatch(f.files.get(target), /逐笔日志\//);
+  assert.equal(tradePath(f.plugin.settings, account, account.records['1001']), target);
+  assert.match(f.files.get(target), /account_login: "12345"/);
+  assert.match(f.files.get(target), /<!-- mt4-journal:auto:start -->/);
+  await f.plugin.openToday('demo-account');
+  assert.equal(f.opened, target);
+  await f.plugin.persist();
+  assert.equal(f.savedData.schema_version, 1);
+  assert.equal(f.savedData.settings.journalFolder, '日志');
+  assert.equal(f.savedData.settings.tradeNotesEnabled, false, 'upgrading disables separate trade files');
+  assert.equal(f.savedData.settings.autoCreateToday, false, 'old daily precreation settings do not restore blank files');
+  assert.equal(f.savedData.settings.dailyReviewEnabled, true);
+  assert.equal(f.savedData.settings.journalLayoutVersion, 4);
+});
+
+test('an empty live account stays fileless until an explicit nonempty quick note, without changing demo notes', async t => {
+  const options = { dateBasis: 'server', timeZone: 'UTC', startDate: '' };
+  const demo = core.mergeSnapshot(null, snapshot(), options).account;
+  const live = core.mergeSnapshot(null, snapshot({ id: 'live-account', type: 'live', login: '98765', empty: true }), options).account;
+  const f = await loadBundle(t, { 'demo-account': demo, 'live-account': live });
+  const demoDay = f.plugin.currentDay('demo-account'), liveDay = f.plugin.currentDay('live-account');
+  const demoTarget = dailyPath(f.plugin.settings, demoDay, f.plugin.coordinator.accounts['demo-account']);
+  const liveTarget = dailyPath(f.plugin.settings, liveDay, f.plugin.coordinator.accounts['live-account']);
+  assert.equal(f.files.size, 1, 'only the demo account has trading activity and gets a daily file');
+  assert.equal(f.files.has(liveTarget), false);
+  const demoBefore = f.files.get(demoTarget);
+  await f.plugin.openToday('live-account');
+  assert.equal(f.opened, undefined);
+  assert.equal(f.files.has(liveTarget), false, 'opening a zero-trade date must not create a blank diary');
+  assert.ok(f.notices.some(message => message.includes('今天没有交易记录')));
+  await assert.rejects(f.plugin.addQuickNote(liveDay, '  ', 'live-account', ''), /先写/);
+  assert.equal(f.files.has(liveTarget), false, 'an empty quick note cannot create a blank diary');
+  await f.plugin.addQuickNote(liveDay, '空账户手工备注。', 'live-account', '');
+  assert.match(f.files.get(liveTarget), /空账户手工备注/);
+  await f.plugin.openToday('live-account');
+  assert.equal(f.opened, liveTarget, 'an existing manually written observation can still be opened');
+  assert.match(f.files.get(liveTarget), /实盘账户-98765/);
+  assert.doesNotMatch(f.files.get(liveTarget), /账户：12345/);
+  assert.equal(f.files.get(demoTarget), demoBefore);
+
+  const beforeInvalid = [...f.files.entries()];
+  await assert.rejects(f.plugin.addQuickNote(liveDay, '无归属测试 C。', 'missing-source', ''), /账号/);
+  assert.deepEqual([...f.files.entries()], beforeInvalid);
+
+  const demoAccount = f.plugin.coordinator.accounts['demo-account'];
+  const demoTrade = tradePath(f.plugin.settings, demoAccount, demoAccount.records['1001']);
+  await f.plugin.openTrade('1001', 'demo-account');
+  assert.equal(f.opened, demoTrade);
+  assert.equal(f.openedSubpath, '#订单 1001');
+  const dailyBefore = f.files.get(demoTarget);
+  await f.plugin.addQuickNote(demoDay, '测试订单 A。', 'demo-account', '1001');
+  assert.match(f.files.get(demoTrade), /测试订单 A/);
+  assert.notEqual(f.files.get(demoTarget), dailyBefore, 'ticket-specific quick notes belong in the daily file');
+  assert.equal(demoTrade, demoTarget);
+  const tradeSection = f.files.get(demoTarget).split('## 订单 1001')[1];
+  assert.match(tradeSection, /测试订单 A/);
+  assert.equal(f.files.get(liveTarget).includes('测试订单 A'), false);
+  await f.plugin.syncNow(true);
+  assert.match(f.files.get(demoTarget), /测试订单 A/);
+  assert.equal(f.files.size, 2, 'subsequent sync does not recreate per-trade files');
+  await assert.rejects(f.plugin.addQuickNote(liveDay, '缺少订单测试 D。', 'live-account', '1001'), /交易/);
+});
+
+
+test('opening or annotating a cross-day trade targets its original daily segment', async t => {
+  const f = await loadBundle(t);
+  const received = snapshot();
+  received.orders[0] = { ...received.orders[0], open_time: received.server_time - 86400,
+    close_time: received.server_time, close_price: 2610, profit: 10 };
+  received.history = { ...received.history, loaded_count: 1, exported_count: 1, earliest_close_time: received.server_time };
+  await fs.writeFile(path.join(f.scratch, 'mt4-journal-demo-account.json'), JSON.stringify(received));
+  await f.plugin.syncNow(true);
+  assert.deepEqual(Array.from(f.plugin.coordinator.errors), [], 'cross-day fixture must be accepted as a complete snapshot');
+  const account = f.plugin.coordinator.accounts['demo-account'], record = account.records['1001'];
+  assert.notEqual(record.openDay, record.closeDay);
+  const entryDay = dailyPath(f.plugin.settings, record.openDay, account);
+  const exitDay = dailyPath(f.plugin.settings, record.closeDay, account);
+  await f.plugin.openTrade('1001', 'demo-account');
+  assert.equal(f.opened, entryDay);
+  assert.equal(f.openedSubpath, '#订单 1001');
+  await f.plugin.addQuickNote(record.closeDay, '跨日测试 B。', 'demo-account', '1001');
+  assert.match(f.files.get(entryDay).split('## 订单 1001')[1], /跨日测试 B/);
+  assert.doesNotMatch(f.files.get(exitDay), /跨日测试 B/);
+  assert.ok([...f.files.keys()].every(name => !name.includes('/逐笔日志/')));
+});
+
+test('the bundle mounts a replay in the matching note, without a click, and rejects foreign notes',async t=>{
+  const snap=snapshot();
+  const trade=snap.orders[0];
+  trade.open_time-=120; trade.close_time=snap.server_time; trade.close_price=2601;
+  Object.assign(snap.history,{loaded_count:1,exported_count:1,earliest_close_time:trade.close_time});
+  const account=core.mergeSnapshot(null,snap).account;
+  const f=await loadBundle(t,{'demo-account':account});
+  const note=tradePath(f.plugin.settings,account,trade.ticket);
+  const markdown=f.files.get(note);
+  const src=markdown.split('\x60\x60\x60mt4-replay\n')[1].split('\n')[0];
+  assert.deepEqual(JSON.parse(src),{source:'demo-account',ticket:trade.ticket,close:trade.close_time,period:'H1',at:trade.close_time,saved:false});
+  assert.doesNotMatch(markdown,/\[交易回放\]\(/);
+  let child,observed,reads=0,disconnected=0;
+  const processor=f.processors.get('mt4-replay');
+  const fakeDoc={defaultView:{IntersectionObserver:class {
+    constructor(fn) {observed=fn;}
+    observe() {} disconnect() {disconnected++;}
+  }},createElement:()=>({setAttribute(){}})};
+  const element=()=>({
+    ownerDocument:fakeDoc,children:[],text:'',
+    setText(t){this.text=t;},addClass(){},remove(){},setAttribute(){},addEventListener(){},
+    empty(){this.children=[];},querySelector(){return null;},appendChild(node){this.children.push(node);},
+    createDiv(opts){return this.createEl('div',opts);},createSpan(opts){return this.createEl('span',opts);},
+    createEl(tag,opts){const node=element();node.text=opts?.text;node.tag=tag;this.children.push(node);return node;}
+  });
+  const el=element();
+  for (const [path,raw] of [['其他账户.md',src],[note,'{}'],[note,src.replace('H1','M5')],[note,src.replace('"at":','"at":-')]]) {
+    processor(raw,el,{sourcePath:path,addChild(c){child=c;}});
+    assert.equal(child,undefined);assert.ok(el.text);
+  }
+  f.plugin.coordinator.loadReplay=async()=>{reads++;throw Error('本机缺少历史行情');};
+  processor(src,el,{sourcePath:note,addChild(c){child=c; c.onload();}});
+  assert.equal(reads,0);
+  observed([{isIntersecting:false}]);assert.equal(reads,0);
+  observed([{isIntersecting:true}]);observed([{isIntersecting:true}]);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(reads,1);assert.equal(el.children[0].children[0].text,'本机缺少历史行情');
+  child.onunload();assert.ok(disconnected>=1);
+  assert.equal(f.files.get(note),markdown);
+});
+
+
+test('a new vault works without a custom template and never scans until connected', async t => {
+  const f = await loadBundle(t, {}, true);
+  const { plugin } = f;
+  assert.equal(plugin.settings.templatePath, '');
+  assert.equal(plugin.settings.sourceDirs.length, 0);
+  const name = path.join(f.scratch, 'mt4-journal-demo-account.json');
+  await fs.writeFile(name, JSON.stringify(snapshot()));
+  await plugin.syncNow(true);
+  assert.equal(f.files.size, 0);
+  assert.equal(Object.keys(plugin.coordinator.accounts).length, 0);
+  plugin.settings.sourceDirs = [f.scratch];
+  await plugin.syncNow(true);
+  await plugin.syncNow(true);
+  assert.equal(f.files.size, 1);
+  const [file, note] = [...f.files][0];
+  assert.ok(file.startsWith('交易日志/模拟账户-12345/'));
+  assert.equal(note.split('## 订单 1001').length, 2);
+  assert.ok(note.includes('## 今天的整体观察'));
+  assert.ok(!note.includes('[[交易日志]]'));
+});
+
+test('a five-minute adjustment group includes the boundary and preserves individual jump times', () => {
+  const { groupedEvents } = require('../src/replay.cjs');
+  const { groups } = groupedEvents({open_time: 100, close_time: 900, orderChanges:
+    [125, 200, 425, 426].map((server_time,i) => ({
+      server_time, kind: 'modified',
+      changes: { [i % 2 ? 'stop_loss' : 'take_profit']: {from: 90+i, to: 91+i} }
+    }))
+  });
+  assert.deepEqual(groups.map(group => group.items.map(item => item.time)), [[125,200,425],[426]]);
+  assert.deepEqual(groups.map(group => group.label), ['第一次调整','第二次调整']);
+});
+
+test('bridge has no trading commands, DLL imports, order comments or remote calls', async () => {
+  const source = await fs.readFile(path.join(__dirname, '../mt4/MT4JournalBridge.mq4'), 'utf8');
+  assert.doesNotMatch(source, /#\s*import\b|\b(?:WebRequest|OrderSend|OrderModify|OrderClose|OrderCloseBy|OrderDelete|OrderComment|SendMail|SendNotification|SendFTP|AccountName)\s*\(/i);
+  assert.match(source, /EXPORT_DIRECTORY = "MT4JournalBridge"/);
+  const bundle = await fs.readFile(path.join(__dirname, '../main.js'), 'utf8');
+  assert.doesNotMatch(bundle, /\b(?:fetch|requestUrl|XMLHttpRequest|WebSocket|eval)\s*\(|\bnode:(?:https?|net|child_process)\b/);
+  assert.ok(bundle.includes('/MQL4/Files/MT4JournalBridge'));
+});

@@ -1,0 +1,14 @@
+{
+  "name": "mt4-trade-journal-mac",
+  "version": "0.9.2",
+  "private": true,
+  "description": "Turn local MetaTrader 4 records into daily trade journals with interactive chart replay on macOS. Requires a separate read-only MT4 companion. Chinese interface.",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node build.mjs && node --check main.js && node --test tests/*.test.cjs",
+    "check": "node --check main.js",
+    "package": "npm test && python3 package-release.py"
+  },
+  "license": "MIT",
+  "author": "Gu Yu"
+}

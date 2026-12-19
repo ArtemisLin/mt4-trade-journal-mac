@@ -1,0 +1,9 @@
+{
+  "id": "mt4-trade-journal-mac",
+  "name": "MT4 Trade Journal",
+  "version": "0.9.2",
+  "minAppVersion": "1.7.2",
+  "description": "Turn local MetaTrader 4 records into daily trade journals with interactive chart replay on macOS. Requires a separate read-only MT4 companion. Chinese interface.",
+  "author": "Gu Yu",
+  "isDesktopOnly": true
+}
