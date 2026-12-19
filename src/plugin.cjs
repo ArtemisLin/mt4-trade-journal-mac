@@ -6,7 +6,7 @@ const fs = require('node:fs/promises');
 const nativeFs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const VIEW = 'mt4-trade-journal-mac-view';
+const VIEW = 'metatrader-journal-mac-view';
 const DEFAULTS = {
   sourceDirs: [], journalFolder: '交易日志', templatePath: '',
   tradeNotesEnabled: false, dailyReviewEnabled: true,

@@ -7,7 +7,7 @@ from hashlib import sha256
 
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / 'dist'
-APP = 'mt4-trade-journal-mac'
+APP = 'metatrader-journal-mac'
 EA = 'mt4/MT4JournalBridge.mq4'
 ASSETS = ('main.js', 'manifest.json', 'styles.css')
 SOURCES = (
@@ -62,6 +62,7 @@ def main():
     package = json.loads(files['package.json'])
     require(re.fullmatch(r'\d+\.\d+\.\d+', version) and version == package['version'], 'Version mismatch')
     require(manifest['id'] == APP == package['name'] and manifest['isDesktopOnly'], 'Wrong plugin ID/platform')
+    require(re.fullmatch(r'[a-z]+(?:-[a-z]+)*', APP) and 'obsidian' not in APP and not APP.endswith('plugin'), 'Invalid community plugin ID')
     require(manifest['author'] == package['author'] == 'Gu Yu', 'Check author')
     require(json.loads(files['versions.json'])[version] == manifest['minAppVersion'], 'Check versions.json')
     require(version in files['安装说明.txt'].decode('utf8').splitlines()[0], 'Update the quick guide')

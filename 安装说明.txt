@@ -1,12 +1,12 @@
-MT4 Trade Journal 0.9.2  ·  macOS 试用版  ·  Gu Yu
+MT4 Trade Journal 0.9.3  ·  macOS 试用版  ·  Gu Yu
 
 先使用空的本地 Obsidian 库和模拟账户，关闭这个测试库的云同步。
 同一采集目录里的所有账号都会导入。不要转发安装后产生的数据文件。
 
 ① Obsidian
 在 Finder 中打开测试库，按 Command + Shift + . 显示隐藏文件。
-将整个 mt4-trade-journal-mac 文件夹放进库里的 .obsidian/plugins/。
-确认 main.js 就在 .obsidian/plugins/mt4-trade-journal-mac/ 下。
+将整个 metatrader-journal-mac 文件夹放进库里的 .obsidian/plugins/。
+确认 main.js 就在 .obsidian/plugins/metatrader-journal-mac/ 下。
 重开 Obsidian，在设置 → 第三方插件中启用 MT4 Trade Journal。
 
 ② MT4
@@ -35,5 +35,10 @@ MT4 的 .hst 历史行情。笔记、图片、插件缓存和采集目录都可�
 https://github.com/ArtemisLin/mt4-trade-journal-mac/releases/latest
 https://github.com/ArtemisLin/mt4-trade-journal-mac/issues
 
-升级前退出 Obsidian，只替换 main.js、manifest.json、styles.css，
+从 0.9.2 升级，请先停用旧版并退出 Obsidian，备份 data.json 与日记。
+在 .obsidian/plugins/ 内将 mt4-trade-journal-mac 更名为 metatrader-journal-mac。
+若已有同名目录请勿覆盖。更新后重新启用，勿同时运行两个版本。
+本次无需更新 MT4 采集器。
+
+日常升级前退出 Obsidian，只替换 main.js、manifest.json、styles.css，
 保留本地 data.json 和日记。采集器是否需要更新请查阅对应版本说明。

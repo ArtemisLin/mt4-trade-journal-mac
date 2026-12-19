@@ -22,7 +22,7 @@ Turn MetaTrader 4 orders into daily Markdown notes with in-note chart replay. Fo
 
 ### 1. 安装 Obsidian 插件
 
-**拿到试用包**　解压 ZIP。在 Finder 打开测试库根目录，按 Command + Shift + . 显示隐藏文件。把解压后的整个 mt4-trade-journal-mac 文件夹复制到 .obsidian/plugins/ 下。没有 plugins 文件夹就新建。最终路径应为 .obsidian/plugins/mt4-trade-journal-mac/main.js，同级有 manifest.json 和 styles.css。重开 Obsidian，进入「设置 → 第三方插件」，确认信任后启用 MT4 Trade Journal。
+**拿到试用包**　解压 ZIP。在 Finder 打开测试库根目录，按 Command + Shift + . 显示隐藏文件。把解压后的整个 metatrader-journal-mac 文件夹复制到 .obsidian/plugins/ 下。没有 plugins 文件夹就新建。最终路径应为 .obsidian/plugins/metatrader-journal-mac/main.js，同级有 manifest.json 和 styles.css。重开 Obsidian，进入「设置 → 第三方插件」，确认信任后启用 MT4 Trade Journal。
 
 **通过社区安装**　仅在插件正式上架后适用。在 Obsidian 里搜索并安装 MT4 Trade Journal。社区安装只包含 Obsidian 端，仍要手动完成下一步。
 
@@ -41,6 +41,8 @@ Turn MetaTrader 4 orders into daily Markdown notes with in-note chart replay. Fo
 4. 先用已有模拟记录核对。交易日志下应有对应账号和日期，重复同步不应新增副本。没有交易时只显示账号，不生成空日记。无需为测试特意下单。
 
 ## 更新与反馈
+
+**从 0.9.2 试用版升级到 0.9.3**　此次更新改了插件 ID。先停用旧版并退出 Obsidian，备份插件缓存与日记。将 .obsidian/plugins/ 下的 mt4-trade-journal-mac 更名为 metatrader-journal-mac，若新目录已存在请勿覆盖。按下方方法替换三个文件，再重新启用。不要同时运行两份。MT4 采集器不变。
 
 手动安装的用户请从顶部固定链接下载最新版。退出 Obsidian 后，只替换插件目录中的 main.js、manifest.json 和 styles.css，保留本地 data.json 和日记。若发布说明提到更新 MT4 采集器，再用对应版本的源码重新编译，并在图表上重新加载。无需在每次更新时重新建立交易记录。
 
