@@ -415,7 +415,7 @@ class SetupModal extends Modal {
     const intro = root.createDiv({cls:'mt4-setup-header'});
     intro.createEl('h2', {text:'连接 MT4'});
     intro.createSpan({text:desktopName, cls:'mt4-setup-os'});
-    root.createEl('p', {text:'采集器在本机写入成交记录，Obsidian 将它们整理成日记。已经安装过采集器可直接去第 3 步。', cls:'mt4-journal-muted'});
+    root.createEl('p', {text:'采集器把交易记录保存在这台电脑上，Obsidian 将它们整理成日记。已挂载采集器 1.04？直接去第 3 步。', cls:'mt4-journal-muted'});
     const step = (num, title) => {
       const area = root.createDiv({cls:'mt4-setup-step'});
       const h = area.createEl('h3');
@@ -430,17 +430,27 @@ class SetupModal extends Modal {
         finally { btn.disabled = false; }
       });
     };
-    const get = step('1','下载只读采集器');
+    const get = step('1','下载 MT4 只读采集器');
     const repo = 'https://github.com/ArtemisLin/mt4-trade-journal-mac';
+    const release = repo+'/releases/download/'+plugin.manifest.version+'/';
+    const link = (parent, text, href, cls='external-link') => parent.createEl('a',{text,cls,attr:{href,target:'_blank',rel:'noopener noreferrer'}});
     const row = get.createDiv({cls:'mt4-setup-links'});
-    const link = (text, href) => row.createEl('a',{text,cls:'external-link',attr:{href,target:'_blank',rel:'noopener noreferrer'}});
-    link('下载 MT4JournalBridge.mq4', repo+'/releases/latest/download/MT4JournalBridge.mq4');
-    link('查看安装说明',repo+'#安装');
-    const mt = step('2','在 MT4 图表上挂载');
+    link(row,'下载 MT4JournalBridge.ex4',release+'MT4JournalBridge.ex4','mt4-setup-download');
+    link(row,'安装说明',repo+'#安装');
+    get.createEl('p',{cls:'mt4-journal-muted',text:'Windows 和 macOS 通用，免编译。点击后从 GitHub 下载，保存文件即可，无需双击打开。'});
+    const fallback = get.createEl('details');
+    fallback.createEl('summary',{text:'下载有困难？完整安装包、源码与校验值'});
+    const options = fallback.createDiv({cls:'mt4-setup-links'});
+    link(options,'完整安装包',release+'MT4-Trade-Journal.zip');
+    link(options,'采集器源码 .mq4',release+'MT4JournalBridge.mq4');
+    link(options,'SHA-256 校验值',release+'SHA256SUMS.txt');
+    fallback.createEl('p',{text:'完整包解压后，取 mt4 文件夹里的 .ex4。只在需要自行编译时下载 .mq4，将其放入 MQL4/Experts，用 MetaEditor 打开并点击 Compile。确认 0 errors 后刷新导航器。'});
+    const mt = step('2','把采集器放到一张 MT4 图表上');
     const ol = mt.createEl('ol');
     for (const text of [
-      '在 MT4 点 File → Open Data Folder，把 .mq4 放进 MQL4/Experts。用 MetaEditor 打开副本，点 Compile，确认 0 errors。',
-      '点 View → Navigator，右键 Expert Advisors → Refresh。将 MT4JournalBridge 拖到没有其他 EA 的常用图表，保持图表打开。'
+      '在 MT4 点 File → Open Data Folder（打开数据文件夹），把下载的 MT4JournalBridge.ex4 复制到 MQL4/Experts。',
+      '点 View → Navigator（导航器），右键 Expert Advisors，选 Refresh（刷新）。',
+      '把 MT4JournalBridge 拖到一张没有其他 EA 的图表上，点确定。保持这张图表打开。'
     ]) ol.createEl('li',{text});
     mt.createEl('p',{cls:'mt4-journal-muted',text:'无需开启自动交易、DLL 或 WebRequest。切换账号后请确认采集器仍在运行。'});
     const connect = step('3','选择本机终端');

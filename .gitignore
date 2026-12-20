@@ -20,6 +20,8 @@
 !/src/runtime.cjs
 !/mt4/
 !/mt4/MT4JournalBridge.mq4
+!/mt4/bridge.sha256
+!/tests/test_package.py
 !/tests/
 !/tests/plugin.test.cjs
 !/tests/runtime.test.cjs

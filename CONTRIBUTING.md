@@ -13,7 +13,9 @@
 
 ## 维护者发布
 
-- 保持 manifest.json、package.json、versions.json 和安装说明的版本一致。更新发布说明，注明采集器是否也需要更新。
-- 在干净检出中运行 `npm run package`。核对 dist/release 下三项插件附件和 桌面 ZIP 内的六个文件。确保包内没有配置、缓存、账户数据、交易记录、图片、编译日志或本机路径。
-- 在通过核验的提交上创建与版本完全相同的标签，不加 v。发布正式 GitHub Release，分别上传 main.js、manifest.json、styles.css、MT4JournalBridge.mq4 和 MT4-Trade-Journal.zip。另附同一 ZIP 的 MT4-Trade-Journal-Mac.zip 副本，保留旧下载链接。
-- 发布后用未登录浏览器验证下载。Obsidian 社区版通过应用内更新获取插件版本。MT4 采集器有变更时，需用户自行更新和编译。
+- 保持 manifest.json、package.json、package-lock.json、versions.json 和安装说明的版本一致。更新发布说明，注明采集器是否也需要更新。
+- 在干净检出中运行 `npm run package` 和 `python3 tests/test_package.py`。默认仅生成插件文件与源码包。Windows 可分别运行 `npm test`、`py -3 package-release.py` 和 `py -3 tests/test_package.py`。
+- 采集器不变时，使用上一版已核对的 .ex4。若需重新编译，将公开源码单独复制到无个人信息的空目录，用 MT4 的 MetaEditor 编译，检查 0 errors、0 warnings 和产物来源。核对隐私后，在该目录用 `shasum -a 256 MT4JournalBridge.ex4 MT4JournalBridge.mq4` 更新仓库的 mt4/bridge.sha256。每次编译的二进制可能不同，需审查该摘要变更，不能从未知文件自动更新。
+- 运行 `python3 package-release.py --bridge /path/to/MT4JournalBridge.ex4`。源码和二进制均须匹配仓库内的校验值。核对桌面 ZIP 的七个文件，其中 mt4 只放 .ex4，source 只放 .mq4。禁止加入配置、缓存、账户、交易记录、图片、编译日志或本机路径。
+- 在通过核验的提交上创建与版本完全相同的标签，不加 v。GitHub Release 只上传 dist/版本号/ 中的八个附件，包括插件三件套、.ex4、.mq4、SHA256SUMS.txt、MT4-Trade-Journal.zip 和内容相同的 MT4-Trade-Journal-Mac.zip。插件中的链接按版本定位，请保留历史附件。
+- 正式发布后匿名下载并比对校验值。确认 Obsidian 社区已更新。MT4 采集器若有变更，须明确说明手动替换和重新挂载的步骤。

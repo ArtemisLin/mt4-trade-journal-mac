@@ -25,5 +25,7 @@ jobs:
           package-manager-cache: false
       - name: Build and test with synthetic MT4 files
         run: npm test
-      - name: Verify the offline package
-        run: python package-release.py
+      - name: Verify the source package and test binary checks with synthetic files
+        run: |
+          python package-release.py
+          python tests/test_package.py

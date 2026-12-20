@@ -151,6 +151,13 @@
 .mt4-setup-step h3 { display: flex; align-items: center; gap: 8px; font-size: var(--font-ui-medium); margin-bottom: 8px; }
 .mt4-setup-step h3 span:first-child { color: var(--text-accent); background: var(--background-secondary); width: 1.7em; line-height: 1.7; text-align: center; border-radius: 50%; font-size: var(--font-ui-small); }
 .mt4-setup-links, .mt4-setup-date, .mt4-setup-folder, .mt4-setup details { margin-top: 9px; }
+.mt4-setup a.mt4-setup-download {
+  display: inline-block; padding: 6px 12px; border-radius: var(--button-radius);
+  background: var(--interactive-accent); color: var(--text-on-accent); font-weight: var(--font-medium);
+  text-decoration: none; overflow-wrap: anywhere;
+}
+.mt4-setup a.mt4-setup-download:hover { background: var(--interactive-accent-hover); color: var(--text-on-accent); }
+.mt4-setup a.mt4-setup-download:focus-visible { outline: 2px solid var(--text-normal); outline-offset: 2px; }
 .mt4-setup summary, .mt4-setup button { cursor: pointer; }
 .mt4-setup summary { color: var(--text-muted); }
 .mt4-setup-links input, .mt4-setup-folder code { flex: 1 1 13em; min-width: 0; word-break: break-word; }

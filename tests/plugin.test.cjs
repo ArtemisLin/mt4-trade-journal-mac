@@ -43,7 +43,7 @@ async function loadBundle(t, accounts = {}, fresh = false, platform = process.pl
     openLinkText: async link => { const index = link.indexOf('#'); opened = (index < 0 ? link : link.slice(0, index)) + '.md'; openedSubpath = index < 0 ? '' : link.slice(index); }
   };
   class Plugin {
-    constructor() { this.app = { vault, workspace }; }
+    constructor() { this.app = { vault, workspace }; this.manifest = require('../manifest.json'); }
     async loadData() { if (fresh) return null; return { settings: { sourceDirs: [scratch], journalFolder: '日志', templatePath: '', autoCreateToday: true,
       journalLayoutVersion: 2, tradeNotesEnabled: true, tradeTemplatePath: '', dailyIndexTemplatePath: '', startDate: '', timeZone: 'UTC' }, accounts }; }
     async saveData(data) { savedData = data; }
@@ -287,7 +287,23 @@ for (const platform of ['win32', 'darwin']) test('fresh install offers an explic
   const modal=f.plugin.setupModal;
   const all=modal.contentEl.all();
   assert.ok(all.some(el=>el.textContent===(platform==='win32' ? 'Windows':'macOS')));
-  assert.ok(all.some(el=>el.attrs.href==='https://github.com/ArtemisLin/mt4-trade-journal-mac/releases/latest/download/MT4JournalBridge.mq4'));
+  const release='https://github.com/ArtemisLin/mt4-trade-journal-mac/releases/download/'+require('../manifest.json').version+'/';
+  const links=all.filter(el=>el.tag==='a');
+  assert.equal(links[0].attrs.href,release+'MT4JournalBridge.ex4');
+  assert.match(links[0].textContent,/下载 MT4JournalBridge\.ex4/);
+  const optional=all.find(el=>el.tag==='details' && el.all().some(child=>child.attrs.href===release+'MT4JournalBridge.mq4'));
+  assert.ok(optional && !('open' in optional.attrs));
+  assert.deepEqual(optional.all().filter(el=>el.tag==='a').map(el=>el.attrs.href),
+    ['MT4-Trade-Journal.zip','MT4JournalBridge.mq4','SHA256SUMS.txt'].map(name=>release+name));
+  const visible=all.filter(el=>!optional.all().includes(el)).map(el=>el.textContent).join(' ');
+  assert.match(visible,/免编译/);
+  assert.match(visible,/MT4JournalBridge\.ex4 复制到 MQL4\/Experts/);
+  assert.match(visible,/Expert Advisors.*Refresh/);
+  assert.doesNotMatch(visible,/MetaEditor|Compile|\.mq4/);
+  for (const link of links) {
+    assert.equal(link.attrs.target,'_blank');
+    assert.equal(link.attrs.rel,'noopener noreferrer');
+  }
   assert.equal(modal.status.dataset.state,'idle');
   assert.equal(f.files.size,0);
   modal.close();

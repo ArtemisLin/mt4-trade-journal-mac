@@ -1,6 +1,6 @@
-MT4 Trade Journal 0.10.0  |  Windows / macOS  |  Gu Yu
+MT4 Trade Journal 0.11.0  |  Windows / macOS  |  Gu Yu
 
-使用同一台电脑上的 MT4、MetaEditor 和 Obsidian 桌面版。
+使用同一台电脑上的 MT4 和 Obsidian 桌面版。Windows 和 Mac 共用一份采集器，免编译。
 建议先用模拟账户和未开启云同步的本地测试库。不要为了测试下单。
 
 1  安装 Obsidian 插件
@@ -8,13 +8,18 @@ MT4 Trade Journal 0.10.0  |  Windows / macOS  |  Gu Yu
 手动安装时，把 metatrader-journal-mac 整个文件夹复制到库内的 .obsidian/plugins/。
 Windows 也使用这个文件夹名。重开 Obsidian，进入设置 → 第三方插件，启用 MT4 Trade Journal。
 
-2  挂载 MT4 采集器
+2  安装 MT4 采集器（已挂载 1.04 可直接去第 3 步）
+只取本包 mt4 文件夹里的 MT4JournalBridge.ex4，无需双击，也不用打开 MetaEditor。
+从社区安装的用户可在插件里点“连接 MT4 → 下载 MT4JournalBridge.ex4”。
 在 MT4 点 File → Open Data Folder。
-把本包 mt4 目录下的 MT4JournalBridge.mq4 复制进 MQL4/Experts。
-用 MetaEditor 打开复制后的文件，点 Compile，确认 0 errors。
+把 MT4JournalBridge.ex4 复制进这个数据文件夹下的 MQL4/Experts。
 回到 MT4，点 View → Navigator，右键 Expert Advisors → Refresh。
-把 MT4JournalBridge 拖到没有其他 EA 的图表上，保持图表打开。
-无需开启自动交易、DLL 或 WebRequest。已挂载采集器 1.04 的用户可跳过本步。
+把 MT4JournalBridge 拖到一张没有其他 EA 的图表上，点确定，保持图表打开。
+无需开启自动交易、DLL 或 WebRequest。切换账户后请确认采集器仍在运行。
+
+刷新后没看到采集器？检查当前终端的数据文件夹和文件名，再重启 MT4。
+若终端提示版本不兼容，可用该终端的 MetaEditor 自行编译。将 source 目录中的
+MT4JournalBridge.mq4 复制到 MQL4/Experts，打开该副本并点 Compile，确认 0 errors。
 
 3  在 Obsidian 选择终端
 首次打开按引导操作，或进入 设置 → MT4 Trade Journal → 连接 MT4。
@@ -29,7 +34,7 @@ macOS 在 Finder 选中目录，按 Option+Command+C。请使用 Mac 本机路�
 
 4  日常使用
 交易侧栏显示账号、同步状态和日记入口。默认每 2 秒检查一次，可点击“立即同步”。
-从公开版 0.9.3 升级无需更换采集器。手动更新时，退出 Obsidian 后仅替换
+从公开版 0.9.3、0.10.0 升级无需更换采集器 1.04。手动更新时，退出 Obsidian 后仅替换
 main.js、manifest.json、styles.css，保留 data.json 和日记。
 0.9.2 早期试用者请先备份，并按项目主页说明更名旧目录。
 

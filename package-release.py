@@ -1,5 +1,6 @@
 """Build deterministic, allowlisted offline and source archives. No network operations."""
 from pathlib import Path
+import argparse
 import json
 import re
 import zipfile
@@ -9,12 +10,14 @@ ROOT = Path(__file__).resolve().parent
 OUT = ROOT / 'dist'
 APP = 'metatrader-journal-mac'
 EA = 'mt4/MT4JournalBridge.mq4'
+EX4 = 'MT4JournalBridge.ex4'
+LOCK = 'mt4/bridge.sha256'
 ASSETS = ('main.js', 'manifest.json', 'styles.css')
 SOURCES = (
     '.gitattributes', '.github/workflows/desktop-tests.yml', 'src/bridge.cjs', 'tests/desktop.test.cjs', 'package-lock.json',
     'CONTRIBUTING.md', '.github/ISSUE_TEMPLATE/feedback.md', '.github/PULL_REQUEST_TEMPLATE.md',
     'README.md', '安装说明.txt', 'LICENSE', '.gitignore', 'manifest.json', 'styles.css',
-    'versions.json', 'package.json', 'build.mjs', 'package-release.py', EA,
+    'versions.json', 'package.json', 'build.mjs', 'package-release.py', EA, LOCK, 'tests/test_package.py',
     'src/core.cjs', 'src/chart.cjs', 'src/replay.cjs', 'src/runtime.cjs',
     'src/layout.cjs', 'src/editor.cjs', 'src/plugin.cjs',
     'tests/plugin.test.cjs', 'tests/runtime.test.cjs',
@@ -55,9 +58,42 @@ def archive(name, mapping):
         for relative, data in mapping.items():
             require(z.read(name + '/' + relative) == data, 'ZIP mismatch: ' + relative)
     print(sha256(result.read_bytes()).hexdigest(), result.name)
+    return result
+
+def bridge_data(files, path):
+    # MetaEditor outputs may vary between builds. Only ship the reviewed pair.
+    entries = files[LOCK].decode('ascii').splitlines()
+    require(len(entries) == 2 and re.fullmatch(r'[0-9a-f]{64}  MT4JournalBridge\.ex4', entries[0]), 'Invalid bridge lock')
+    require(entries[1] == sha256(files[EA]).hexdigest() + '  ' + Path(EA).name, 'Unreviewed MQ4 source')
+    if path is None:
+        return None
+    require(path.name == EX4 and path.is_file() and not path.is_symlink(), 'Expected a regular ' + EX4)
+    require(1024 < path.stat().st_size < 4 * 1024 * 1024, 'Unexpected EX4 size')
+    data = path.read_bytes()
+    require(sha256(data).hexdigest() == entries[0][:64], 'Unreviewed EX4 binary')
+    return data
+
+def publish(version, files, binary):
+    kit = {APP + '/' + name: files[name] for name in ASSETS}
+    kit.update({'mt4/' + EX4: binary, 'source/' + Path(EA).name: files[EA],
+                '安装说明.txt': files['安装说明.txt'], 'LICENSE': files['LICENSE']})
+    desktop = archive('MT4-Trade-Journal-' + version, kit).read_bytes()
+    artifacts = {name: files[name] for name in ASSETS}
+    artifacts.update({EX4: binary, Path(EA).name: files[EA], 'MT4-Trade-Journal.zip': desktop,
+                      'MT4-Trade-Journal-Mac.zip': desktop})
+    artifacts['SHA256SUMS.txt'] = ''.join(sha256(data).hexdigest() + '  ' + name + '\n'
+                                         for name, data in sorted(artifacts.items())).encode('ascii')
+    for name, data in artifacts.items():
+        output(version + '/' + name).write_bytes(data)
+    require(set(p.name for p in (OUT / version).iterdir()) == set(artifacts), 'Unexpected file in release folder')
+    print('Reviewed release assets in dist/' + version)
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--bridge', type=Path, help='Package a full release with the reviewed MT4JournalBridge.ex4')
+    args = parser.parse_args()
     files = {n: source(n) for n in sorted(set(ASSETS + SOURCES))}
+    binary = bridge_data(files, args.bridge)
     manifest = json.loads(files['manifest.json'])
     version = manifest['version']
     package = json.loads(files['package.json'])
@@ -70,10 +106,11 @@ def main():
     require(json.loads(files['package-lock.json'])['version'] == version, 'Update package-lock.json')
     for name in ASSETS:
         output('release/' + name).write_bytes(files[name])
-    kit = {APP + '/' + name: files[name] for name in ASSETS}
-    kit.update({name: files[name] for name in (EA, '安装说明.txt', 'LICENSE')})
-    archive('MT4-Trade-Journal-' + version, kit)
     archive('MT4-Trade-Journal-Source-' + version, {name: files[name] for name in SOURCES})
+    if binary is not None:
+        publish(version, files, binary)
+    else:
+        print('Source build only. Pass --bridge MT4JournalBridge.ex4 to create the desktop installer ZIP.')
 
 if __name__ == '__main__':
     main()
