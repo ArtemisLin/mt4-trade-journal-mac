@@ -1,4 +1,5 @@
 'use strict';
+const planning = typeof journalPlanning === 'undefined' ? require('./planning.cjs') : journalPlanning;
 
 const START = '<!-- mt4-journal:auto:start -->';
 const END = '<!-- mt4-journal:auto:end -->';
@@ -112,6 +113,22 @@ function rawOrder(order) { return Object.fromEntries(ORDER_FIELDS.map(field => [
 function sameIdentity(left, right) { return left.id === right.id && left.login === right.login && left.server === right.server; }
 function countExisting(account, snapshot) { return snapshot.orders.filter(order => Object.hasOwn(account.records || {}, order.ticket)).length; }
 
+// Retain only the amounts and timestamps required to reconcile a balance.
+// Never create pre-journal notes, replay entries or trading statistics from these rows.
+function rememberBeforeStart(account,snapshot,config){
+  const prior=account.beforeJournal||{};
+  for(const r of snapshot.orders){
+    if(account.records[r.ticket]){delete prior[r.ticket];continue}
+    if(!['balance','credit','buy','sell'].includes(r.type)||(!r.close_time&&TRADES.has(r.type)))continue;
+    const day=recordDay(r.close_time||r.open_time,{observed_server_utc_offset_minutes:snapshot.server_utc_offset_minutes},account,config);
+    if(day>=config.startDate)continue;
+    const {type,open_time,close_time,profit,commission,swap}=r;
+    prior[r.ticket]={type,open_time,close_time,profit,commission,swap};
+  }
+  if(Object.keys(prior).length)account.beforeJournal=prior;
+  else delete account.beforeJournal;
+}
+
 function mergeSnapshot(previousAccountOrNull, input, options = {}) {
   // Revalidate object callers too; partial in-memory objects must never be accepted.
   const snapshot = parseSnapshot(JSON.stringify(input));
@@ -128,16 +145,24 @@ function mergeSnapshot(previousAccountOrNull, input, options = {}) {
   if (previous && snapshot.captured_at_utc === previous.captured_at_utc) {
     const differs = snapshot.orders.some(order => !previous.records[order.ticket] || ORDER_FIELDS.some(field => previous.records[order.ticket][field] !== order[field]));
     if (differs) warnings.push('已忽略同一采集秒内存在冲突的快照，避免覆盖先保存的数据。');
-    return { account: copy(previous), inserted: 0, updated: 0, unchanged: countExisting(previous, snapshot), changedDays: [], warnings: [...new Set(warnings)] };
+    const account=copy(previous);
+    if(!previous.beforeJournal&&snapshot.server_time===previous.server_time&&
+       snapshot.orders.every(r=>!previous.records[r.ticket]||ORDER_FIELDS.every(k=>previous.records[r.ticket][k]===r[k])))
+      rememberBeforeStart(account,snapshot,config);
+    return { account, inserted: 0, updated: 0, unchanged: countExisting(previous, snapshot), changedDays: [], warnings: [...new Set(warnings)] };
   }
   const account = previous ? copy(previous) : { schema_version: 1, source: copy(snapshot.source), records: {} };
   Object.assign(account, config, {
     source: copy(snapshot.source), captured_at_utc: snapshot.captured_at_utc,
     server_time: snapshot.server_time, server_utc_offset_minutes: snapshot.server_utc_offset_minutes,
     connected: snapshot.connected ?? null, history: copy(snapshot.history),
+    planning: planning.snapshot(snapshot),
     lastSnapshotSourceMeta: { ...copy(snapshot.source), captured_at_utc: snapshot.captured_at_utc, connected: snapshot.connected ?? null },
     lastSnapshotWarnings: [...snapshot.warnings]
   });
+  if(account.planning)account.lastBalanceCheck={value:account.planning.balance,at:account.server_time};
+  else if(!account.lastBalanceCheck&&previous?.planning)
+    account.lastBalanceCheck={value:previous.planning.balance,at:previous.server_time};
   const changedDays = new Set();
   let inserted = 0, updated = 0, unchanged = 0;
   const observationDay = eventDay(snapshot, config);
@@ -207,6 +232,7 @@ function mergeSnapshot(previousAccountOrNull, input, options = {}) {
     if (!record.close_time) changedDays.add(observationDay);
     updated++;
   }
+  rememberBeforeStart(account,snapshot,config);
   return { account, inserted, updated, unchanged, changedDays: [...changedDays].sort(), warnings: [...new Set(warnings)] };
 }
 
@@ -463,7 +489,7 @@ function createTradeNote(record, account, autoBlock, options = {}) {
     review_status: '待复盘'
   };
   const yaml = Object.entries(metadata).map(([key, value]) => `${key}: ${value === null ? 'null' : JSON.stringify(String(value))}`).join('\n');
-  return `---\n${yaml}\ntags:\n  - 领域/金融\n  - 类型/逐笔复盘\n---\n\n# #${record.ticket} · ${escape(record.symbol)} ${orderType(record.type)}\n\n所属账号：**${accountLabel(source.account_type)} ${escape(source.login)}**。\n\n记录时间：进场时 / 持仓中 / 离场后补记 / 事后回忆（待选择）。\n\n> 刚开始可以直接写“凭感觉”“没有提前计划”“没记住”。不需要为了填完模板，事后补出一套当时没有的逻辑。\n\n${autoBlock.trim()}\n\n## 我为什么进场\n\n当时看到了什么，让我决定买入或卖出？看的哪个时间周期？参考了谁，还是凭感觉？\n\n> 我的记录：\n\n## 进场前准备怎样退出\n\n什么情况说明判断错了？最初准备在哪里止损、在哪里或什么情况下退出？当时没有想好，可以写“没有提前计划”。\n\n> 我的记录：\n\n## 持仓中改变了什么\n\n有没有移动止损、改变目标、加减仓或想提前走？具体改了什么，为什么改？没有改变可以写“没改”，不据此假定事先有计划。\n\n> 我的记录：\n\n## 盘中速记\n\n<!-- 可用“记一句”留下当时的动作和理由；也可以直接语音输入。 -->\n\n## 为什么结束这笔交易\n\n是止损、止盈，还是手动平仓？如果手动，是什么促使我按下平仓？还没结束可以先留空。\n\n> 我的记录：\n\n## 执行与原计划的差别\n\n哪些符合当时计划，哪些是临时改变？情绪如果影响了决策，具体影响了哪个动作？没有原计划，就如实写“暂时无法对照”。\n\n> 我的记录：\n\n## 留下一个待验证的问题\n\n这一笔让我想继续检查什么？先留一个具体问题，用后续交易验证，不急着把一次结果写成规律。\n\n> 待验证的问题：\n\n## 截图\n\n### 进场时\n\n<!-- 当时没截图可以留空；后来补图请标“事后回看”，不能当作进场时已知的信息。 -->\n\n### 离场时\n\n<!-- 可贴离场截图；事后补图同样注明。 -->\n`;
+  return `---\n${yaml}\ntags:\n  - 领域/金融\n  - 类型/逐笔复盘\n---\n\n# #${record.ticket} · ${escape(record.symbol)} ${orderType(record.type)}\n\n所属账号：**${accountLabel(source.account_type)} ${escape(source.login)}**。\n\n记录时间：进场时 / 持仓中 / 离场后补记 / 事后回忆（待选择）。\n\n> 刚开始可以直接写“凭感觉”“没有提前计划”“没记住”。不需要为了填完模板，事后补出一套当时没有的逻辑。\n\n${autoBlock.trim()}\n\n## 我为什么进场\n\n当时看到了什么，让我决定买入或卖出？看的哪个时间周期？参考了谁，还是凭感觉？\n\n> 我的记录：\n\n## 进场前准备怎样退出\n\n什么情况说明判断错了？最初准备在哪里止损、在哪里或什么情况下退出？当时没有想好，可以写“没有提前计划”。\n\n> 我的记录：\n\n## 持仓中改变了什么\n\n有没有移动止损、改变目标、加减仓或想提前走？具体改了什么，为什么改？没有改变可以写“没改”，不据此假定事先有计划。\n\n> 我的记录：\n\n## 盘中速记\n\n<!-- 在这里写下当时的操作和理由。 -->\n\n## 为什么结束这笔交易\n\n是止损、止盈，还是手动平仓？如果手动，是什么促使我按下平仓？还没结束可以先留空。\n\n> 我的记录：\n\n## 执行与原计划的差别\n\n哪些符合当时计划，哪些是临时改变？情绪如果影响了决策，具体影响了哪个动作？没有原计划，就如实写“暂时无法对照”。\n\n> 我的记录：\n\n## 留下一个待验证的问题\n\n这一笔让我想继续检查什么？先留一个具体问题，用后续交易验证，不急着把一次结果写成规律。\n\n> 待验证的问题：\n\n## 截图\n\n### 进场时\n\n<!-- 当时没截图可以留空；后来补图请标“事后回看”，不能当作进场时已知的信息。 -->\n\n### 离场时\n\n<!-- 可贴离场截图；事后补图同样注明。 -->\n`;
 }
 
 function renderDailyIndex(day, account, options = {}) {
@@ -539,6 +565,8 @@ function renderDailyTradeData(record, account, options = {}) {
     `最新采集止损：${record.stop_loss}　·　止盈：${record.take_profit}`,
   ];
   if (closed) facts.push(`成交盈亏 ${fixed(record.profit)}　·　佣金 ${fixed(record.commission)}　·　隔夜费 ${fixed(record.swap)}`);
+  const plan=planning.book(options,account).find(p=>p.tickets.includes(record.ticket));
+  if(plan)facts.push(planning.comparison(plan,account,reviewFolders(account,options).daily));
   return [begin, facts.join('  \n'),
     ...(closed ? [] : ['', '[选择周期](obsidian://mt4-replay?source=' + encodeURIComponent(source.id) +
       '&ticket=' + record.ticket + ') · ' + tradePeriod(source,record,options).label]),
@@ -591,6 +619,8 @@ function renderDailyJournalSummary(day, account, options = {}) {
   }
   const pending = records.filter(record => PENDING.has(record.type) && days(record).open <= day && (!record.close_time || days(record).close > day));
   if (pending.length) lines.push('', `尚未确认成交的挂单：${pending.length} 笔（不建立成交复盘，也不计入已实现盈亏）。`);
+  const plans=planning.book(options,account).filter(p=>p.day===day);
+  if(plans.length)lines.push('', '### 决策记录', ...plans.map(p=>planning.index(p,account,folder)));
   if (!opened.length && !related.length && !closed.length) lines.push('', '本日暂无相关成交记录，可以只写观察。');
   if (!records.length) lines.push('当前采集记录为空，不据此推断账户余额或是否入金。');
   lines.push('', END);

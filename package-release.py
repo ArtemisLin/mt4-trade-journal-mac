@@ -18,6 +18,7 @@ SOURCES = (
     'CONTRIBUTING.md', '.github/ISSUE_TEMPLATE/feedback.md', '.github/PULL_REQUEST_TEMPLATE.md',
     'README.md', '安装说明.txt', 'LICENSE', '.gitignore', 'manifest.json', 'styles.css',
     'versions.json', 'package.json', 'build.mjs', 'package-release.py', EA, LOCK, 'tests/test_package.py',
+    'src/planning.cjs', 'src/workbench.cjs', 'tests/planning.test.cjs',
     'src/core.cjs', 'src/chart.cjs', 'src/replay.cjs', 'src/runtime.cjs',
     'src/layout.cjs', 'src/editor.cjs', 'src/plugin.cjs',
     'tests/plugin.test.cjs', 'tests/runtime.test.cjs',

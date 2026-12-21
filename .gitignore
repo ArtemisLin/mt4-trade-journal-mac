@@ -36,3 +36,7 @@
 !/.github/workflows/
 !/.github/workflows/desktop-tests.yml
 !/package-lock.json
+
+!/src/workbench.cjs
+!/src/planning.cjs
+!/tests/planning.test.cjs

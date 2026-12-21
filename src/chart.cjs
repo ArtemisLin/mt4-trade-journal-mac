@@ -136,7 +136,7 @@ function drawReview(model, trade, create, historical=false) {
   const base=create(); base.width=w*2; base.height=h*2;
   const ctx=base.getContext('2d'); ctx.scale(2,2);
   const prices = bars.filter(b => !b.empty).flatMap(b => [b.h, b.l, b.ma]).filter(Number.isFinite);
-  prices.push(trade.open_price);
+  if(!model.blind) prices.push(trade.open_price);
   if (!model.beforeClose) prices.push(trade.close_price);
   for (const p of [trade.stop_loss,trade.take_profit]) if (p > 0) prices.push(p);
   const lo=Math.min(...prices), hi=Math.max(...prices);
@@ -182,6 +182,7 @@ function drawReview(model, trade, create, historical=false) {
   }
   const average=bars.map((b,i)=>b.ma ? [x(i),y(b.ma)] : null).filter(Boolean);
   if(average.length>1) line(ctx, average, '#cc5653', 1.8);
+  if(model.blind)return base;
   const point=(price,idx)=>({price,x:idx>=0?x(idx):null,y:price?y(price):null});
   const map={ period:model.period,at:model.at,beforeClose:model.beforeClose,unknownRisk:model.unknownRisk,width:w,height:h,left,main_height:bottom,digits,ma:average.length>1,
     entry:point(trade.open_price,entryIndex),exit:point(trade.close_price,bars.length-1),

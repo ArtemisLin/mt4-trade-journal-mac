@@ -424,6 +424,80 @@ test('first import keeps server-today closed trades when the local calendar is a
   assert.deepEqual([...f.vault.files.keys()], [TARGET]);
 });
 
+test('switching accounts creates an empty folder before the first trade and keeps prior notes intact', async t => {
+  const f = await fixture(t);
+  await f.writeSnapshot(snapshot());
+  await f.coordinator.sync();
+  const original = f.vault.files.get(TARGET);
+  const next = { id:'next-demo', login:'54321', capturedAt:stamp('12:01:00'), orders:[] };
+  await f.writeSnapshot(snapshot(next));
+  const result = await f.coordinator.sync();
+  const folder = '交易日志/模拟账户-54321';
+  assert.ok(f.vault.folders.has(folder));
+  assert.equal(result.writtenDays, 0);
+  assert.deepEqual([...f.vault.files.keys()], [TARGET]);
+  await f.writeSnapshot(snapshot({ ...next, capturedAt:stamp('12:02:00'), orders:[trade({
+    type:'balance', symbol:'', lots:0, open_price:0, close_time:stamp('10:00:00'), profit:10000
+  })] }));
+  await f.coordinator.sync();
+  assert.deepEqual([...f.vault.files.keys()], [TARGET]);
+  await f.writeSnapshot(snapshot({ ...next, capturedAt:stamp('12:03:00'), orders:[trade({ticket:'1002'})] }));
+  await f.coordinator.sync();
+  assert.ok(f.vault.files.has(folder + '/' + DAY + '.md'));
+  assert.equal(f.vault.files.get(TARGET), original);
+  await f.writeSnapshot(snapshot({ capturedAt:stamp('12:04:00') }));
+  await f.coordinator.sync();
+  assert.equal(f.vault.files.size, 2);
+  assert.equal(f.vault.folders.size, 3);
+  assert.deepEqual(f.coordinator.errors, []);
+});
+
+test('first sync prepares only the latest connected login on each terminal, even without trades', async t => {
+  const f = await fixture(t, {settings:{journalFolder:'交易/记录'}});
+  await f.writeSnapshot(snapshot({orders:[]}));
+  await f.writeSnapshot(snapshot({id:'new-demo',login:'54321',orders:[],capturedAt:stamp('12:02:00')}));
+  const independent=snapshot({id:'separate',accountType:'live',login:'88888',orders:[]});
+  independent.source.terminal_id='other-terminal';
+  await f.writeSnapshot(independent);
+  const offline=snapshot({id:'offline',login:'76543',orders:[]});
+  offline.source.terminal_id='offline-terminal';offline.connected=false;
+  await f.writeSnapshot(offline);
+  await f.coordinator.sync();
+  assert.deepEqual([...f.vault.folders].sort(), ['交易','交易/记录','交易/记录/模拟账户-54321','交易/记录/实盘账户-88888'].sort());
+  assert.equal(f.vault.files.size,0);
+  assert.deepEqual(f.coordinator.errors,[]);
+  const attempts=[];
+  f.vault.createFolder=async name=>{attempts.push(name)};
+  await f.coordinator.sync({forceRead:true});
+  assert.deepEqual(attempts,[]);
+});
+
+test('existing account with only a balance entry gets its missing folder on upgrade, without a diary', async t => {
+  const first=snapshot({orders:[trade({type:'balance',symbol:'',lots:0,open_price:0,close_time:stamp('10:00:00'),profit:10000})]});
+  const cached=core.mergeSnapshot(null,first,{dateBasis:'server',startDate:DAY}).account;
+  const f=await fixture(t,{accounts:{'demo-account':cached}});
+  await f.writeSnapshot(first);
+  await f.coordinator.sync();
+  assert.ok(f.vault.folders.has('交易日志/模拟账户-12345'));
+  assert.equal(f.vault.files.size,0);
+});
+
+test('a folder conflict is reported without overwriting a file and retried without re-reading the snapshot', async t => {
+  const f = await fixture(t);
+  const folder = '交易日志/模拟账户-12345';
+  f.vault.files.set(folder,'existing content');
+  await f.writeSnapshot(snapshot({ orders:[] }));
+  await f.coordinator.sync();
+  assert.equal(f.vault.files.get(folder),'existing content');
+  assert.match(f.coordinator.errors.join(' '),/账号目录/);
+  f.vault.files.delete(folder);
+  const retry = await f.coordinator.sync();
+  assert.equal(retry.readFiles,0);
+  assert.deepEqual(f.coordinator.errors,[]);
+  assert.ok(f.vault.folders.has(folder));
+  assert.equal(f.vault.files.size,0);
+});
+
 test('a connected empty live account is cached without creating a daily note, even with the old automatic flag', async t => {
   const f = await fixture(t, { settings: { autoCreateToday: true } });
   await f.writeSnapshot(snapshot({
@@ -433,6 +507,7 @@ test('a connected empty live account is cached without creating a daily note, ev
   assert.equal(first.inserted, 0);
   assert.equal(first.writtenDays, 0);
   assert.deepEqual([...f.vault.files.keys()], []);
+  assert.ok(f.vault.folders.has('交易日志/实盘账户-98765'));
   assert.equal(f.coordinator.accounts['live-account'].source.login, '98765');
   assert.equal(Object.keys(f.coordinator.accounts['live-account'].records).length, 0);
   const repeated = await f.coordinator.sync({ forceRead: true });

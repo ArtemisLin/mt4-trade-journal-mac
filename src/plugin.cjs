@@ -1,7 +1,7 @@
 /* global journalBridge, journalCore, journalRuntime, journalChart, journalReplay, journalEditor, journalLayout */
 'use strict';
 
-const { Plugin, PluginSettingTab, Setting, ItemView, Modal, MarkdownRenderChild, Notice, Platform } = require('obsidian');
+const { Plugin, PluginSettingTab, Setting, ItemView, Modal, Menu, MarkdownRenderChild, Notice, Platform, setIcon } = require('obsidian');
 const fs = require('node:fs/promises');
 const isWindows = process.platform === 'win32';
 const desktopName = isWindows ? 'Windows' : 'macOS';
@@ -47,7 +47,7 @@ class JournalView extends ItemView {
     const root = this.contentEl;
     root.empty(); root.addClass('mt4-journal');
     root.createEl('h2', { text: '交易日记' });
-    root.createEl('p', { text: '成交数据自动整理，你的想法随手留下。', cls: 'mt4-journal-muted' });
+    root.createEl('p', { text: '开单前算仓位，持仓中记想法，平仓后对照原计划。', cls: 'mt4-journal-muted' });
     const accounts = Object.values(this.plugin.coordinator?.accounts || {});
     if (accounts.length) new Setting(root).setName('当前查看账号').addDropdown(dropdown => {
       for (const account of accounts) dropdown.addOption(account.source.id, sourceName(account, this.plugin.settings));
@@ -60,9 +60,9 @@ class JournalView extends ItemView {
       const el = actions.createEl('button', { text, cls: primary ? 'mod-cta' : '' });
       el.addEventListener('click', () => Promise.resolve(handler()).catch(e => this.plugin.report(e)));
     };
-    button('打开今天', () => this.plugin.openToday(), true);
+    button('开仓计算与复盘', () => openDesk(this.plugin,'form'), true);
+    button('打开今天', () => this.plugin.openToday());
     button('交易回放 / 查找交易', () => new TradeListModal(this.plugin).open());
-    button('记一句', () => new QuickNoteModal(this.plugin).open());
     button('立即同步', () => this.plugin.syncNow(true));
     button('连接 MT4', () => this.plugin.openSetup());
     root.createEl('p', { text: `日记日期：${this.plugin.currentDay()} · 每个账号独立文件夹，有交易的日期每天一篇。`, cls: 'mt4-journal-muted' });
@@ -91,7 +91,6 @@ class JournalView extends ItemView {
         void this.plugin.openToday(account.source.id).catch(error => this.plugin.report(error));
       });
       localActions.createEl('button', { text: '查找交易' }).addEventListener('click', () => new TradeListModal(this.plugin, account.source.id).open());
-      localActions.createEl('button', { text: '记一句' }).addEventListener('click', () => new QuickNoteModal(this.plugin, account.source.id).open());
     }
     const coordinator = this.plugin.coordinator;
     if (coordinator?.lastSyncAt) root.createEl('p', { text: '最近检查：' + new Date(coordinator.lastSyncAt).toLocaleTimeString(), cls: 'mt4-journal-muted' });
@@ -106,39 +105,6 @@ class JournalView extends ItemView {
     root.createEl('p', { text: '同一 MT4 切换账号：先保留原账号记录，登录另一个账号后自动读取；未登录账号不会被当作实时数据。', cls: 'mt4-journal-muted' });
     root.createEl('p', { text: '交易日记保存在本地。分享前请检查账号、订单号和截图。', cls: 'mt4-journal-muted' });
   }
-}
-
-class QuickNoteModal extends Modal {
-  constructor(plugin, sourceId, ticket = '') { super(plugin.app); this.plugin = plugin; this.sourceId = sourceId; this.ticket = ticket; }
-  onOpen() {
-    const { contentEl } = this;
-    contentEl.createEl('h2', { text: '记一句交易想法' });
-    const accounts = Object.values(this.plugin.coordinator.accounts);
-    let selected = this.plugin.getAccount(this.sourceId)?.source.id || '', ticket = this.ticket, day = this.plugin.currentDay(selected);
-    if (accounts.length) new Setting(contentEl).setName('关联账号').addDropdown(dropdown => {
-      for (const account of accounts) dropdown.addOption(account.source.id, `${sourceName(account, this.plugin.settings)}（${typeLabel(account.source.account_type)}）`);
-      dropdown.setValue(selected);
-      dropdown.onChange(value => { selected = value; });
-    });
-    new Setting(contentEl).setName('日记日期').setDesc('可记录前一天或 MT4 服务器日期对应的交易。').addText(input => {
-      input.inputEl.type = 'date'; input.setValue(day).onChange(value => { day = value; });
-    });
-    new Setting(contentEl).setName('订单号（可留空）').setDesc('填写后记入该笔开仓日日记的对应段落；留空记入所选日期的整体观察。').addText(input => input.setValue(ticket).onChange(value => { ticket = value.trim(); }));
-    const textarea = contentEl.createEl('textarea', { cls: 'mt4-journal-quick-text', attr: { placeholder: '为什么进场？刚才改变了什么？也可以用系统语音输入。', rows: '6' } });
-    const save = async () => {
-      if (!textarea.value.trim()) return new Notice('先写一句想法。');
-      try {
-        await this.plugin.addQuickNote(day, textarea.value, selected, ticket);
-        this.close(); new Notice(ticket ? '已记入订单 #' + ticket + ' 所在的当日日记' : '已记入 ' + day + ' 的整体观察');
-      } catch (error) { this.plugin.report(error); }
-    };
-    new Setting(contentEl).addButton(button => button.setButtonText(isWindows ? '保存 · Ctrl Enter' : '保存 · ⌘ Enter').setCta().onClick(save));
-    textarea.addEventListener('keydown', event => {
-      if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); void save(); }
-    });
-    setTimeout(() => textarea.focus(), 50);
-  }
-  onClose() { this.contentEl.empty(); }
 }
 
 class ReplayModal extends Modal {
@@ -387,7 +353,7 @@ class TradeListModal extends Modal {
     this.contentEl.createEl('p', { text: sourceName(account, this.plugin.settings) });
     const records = Object.values(account.records || {}).filter(record => record.type === 'buy' || record.type === 'sell')
       .sort((a, b) => b.open_time - a.open_time || b.ticket.localeCompare(a.ticket));
-    if (!records.length) this.contentEl.createEl('p', { text: '这个账号还没有已执行交易，暂不生成日记；需要主动记录观察时可点“记一句”。' });
+    if (!records.length) this.contentEl.createEl('p', { text: '这个账号还没有已执行的交易。' });
     for (const record of records) new Setting(this.contentEl)
       .setName(`#${record.ticket} · ${record.symbol} ${record.type === 'buy' ? '买入' : '卖出'}`)
       .setDesc(`${record.openDay || ''} · ${record.close_time ? '已平仓' : '尚未确认平仓'}`)
@@ -397,9 +363,6 @@ class TradeListModal extends Modal {
       .addButton(button => button.setButtonText('定位这一笔').onClick(async () => {
         try { await this.plugin.openTrade(record.ticket, account.source.id); this.close(); }
         catch (error) { this.plugin.report(error); }
-      }))
-      .addButton(button => button.setButtonText('记一句').onClick(() => {
-        this.close(); new QuickNoteModal(this.plugin, account.source.id, record.ticket).open();
       }));
   }
   onClose() { this.contentEl.empty(); }
@@ -415,7 +378,7 @@ class SetupModal extends Modal {
     const intro = root.createDiv({cls:'mt4-setup-header'});
     intro.createEl('h2', {text:'连接 MT4'});
     intro.createSpan({text:desktopName, cls:'mt4-setup-os'});
-    root.createEl('p', {text:'采集器把交易记录保存在这台电脑上，Obsidian 将它们整理成日记。已挂载采集器 1.04？直接去第 3 步。', cls:'mt4-journal-muted'});
+    root.createEl('p', {text:'采集器把交易记录保存在这台电脑上，Obsidian 将它们整理成日记。完整包请用 mt4 文件夹中的 1.05。旧版 1.04 可继续同步日记，自动试算需更新。', cls:'mt4-journal-muted'});
     const step = (num, title) => {
       const area = root.createDiv({cls:'mt4-setup-step'});
       const h = area.createEl('h3');
@@ -573,14 +536,14 @@ class JournalSettings extends PluginSettingTab {
         plugin.settings.startDate = value; plugin.coordinator.fileVersions.clear(); await plugin.persist();
       });
     });
-    root.createEl('p', { text: '仅在有开仓、平仓或订单修改记录的日期自动创建日记；没有交易的日期不预建文件。主动使用“记一句”时可以另外留下观察。', cls: 'mt4-journal-muted' });
+    root.createEl('p', { text: '开仓、平仓或修改订单会自动生成日记。主动保存计划或观察也会创建当天的日记。', cls: 'mt4-journal-muted' });
     new Setting(root).setName('检查间隔').setDesc('2–60 秒；仅检测文件变化，不会反复写入相同订单。').addDropdown(input => {
       for (const seconds of [2, 5, 10, 30, 60]) input.addOption(String(seconds), seconds + ' 秒');
       input.setValue(String(plugin.settings.pollSeconds)).onChange(async value => {
         plugin.settings.pollSeconds = Number(value); await plugin.persist(); plugin.startPolling();
       });
     });
-    root.createEl('p', { text: `交易归档、“打开今天”和速记日期以 MT4 服务器日期为准；未连接过 MT4 时回退 ${plugin.settings.timeZone} 的日期。速记时刻使用本机时区。历史跨夏令时不做未经证实的 UTC 换算。`, cls: 'mt4-journal-muted' });
+    root.createEl('p', { text: `交易归档和“打开今天”以 MT4 服务器日期为准；未连接过 MT4 时回退 ${plugin.settings.timeZone} 的日期。历史跨夏令时不做未经证实的 UTC 换算。`, cls: 'mt4-journal-muted' });
     root.createEl('h3', { text: '账号别名' });
     for (const account of Object.values(plugin.coordinator.accounts)) {
       const source = account.source;
@@ -669,12 +632,14 @@ class MT4JournalPlugin extends Plugin {
     });
     this.registerView(VIEW, leaf => new JournalView(leaf, this));
     this.addSettingTab(new JournalSettings(this.app, this));
-    this.addRibbonIcon('notebook-pen', 'MT4 交易日记', () => this.openView());
+    this.addRibbonIcon('calculator', 'MT4 交易日记', () => openDesk(this,'form'))
+      ?.setAttribute('aria-label','MT4 交易日记 · 开仓计算');
     this.statusBar = this.addStatusBarItem(); this.statusBar.addClass('mt4-journal-status');
     this.statusBar.addEventListener('click', () => this.openView());
     this.addCommand({ id: 'connect-mt4', name: '连接 MT4 / 安装采集器', callback: () => this.openSetup() });
+    for(const [key,name] of Object.entries({form:'新建开仓计划 / 仓位试算',plans:'关联成交与复盘计划',stats:'账户统计与交易研究',blind:'隐藏结果重新判断'}))
+      this.addCommand({id:'decision-'+key,name,callback:()=>openDesk(this,key)});
     this.addCommand({ id: 'open-today', name: '打开今天的交易日记', callback: () => this.openToday().catch(error => this.report(error)) });
-    this.addCommand({ id: 'quick-note', name: '记一句交易想法', callback: () => new QuickNoteModal(this).open() });
     this.addCommand({ id: 'sync-now', name: '立即同步 MT4', callback: () => this.syncNow(true) });
     this.addCommand({ id: 'open-panel', name: '打开交易侧栏', callback: () => this.openView() });
     this.addCommand({ id: 'review-trade', name: '在每日日记中定位交易', callback: () => new TradeListModal(this).open() });
@@ -722,6 +687,7 @@ class MT4JournalPlugin extends Plugin {
     } catch (error) { this.lastError = error.message; this.refreshViews(); if (manual) this.report(error); }
   }
   refreshViews() {
+    for (const desk of this.openDesks || []) desk.updateToday();
     const accounts = Object.values(this.coordinator?.accounts || {});
     this.setupModal?.updateStatus();
     const linked = new Set(this.coordinator.sourceFiles.values());
@@ -744,14 +710,14 @@ class MT4JournalPlugin extends Plugin {
       || accounts.sort((a, b) => b.captured_at_utc - a.captured_at_utc)[0] || null;
   }
   async openToday(sourceId) {
-    const account = this.getAccount(sourceId);
-    if (!account) { new Notice('先连接 MT4，识别账号后再创建该账号的日记。'); return; }
-    const day = this.currentDay(account.source.id);
-    const result = await journalRuntime.writeDay({ vault: this.app.vault, core: journalCore, settings: this.settings, accounts: this.coordinator.accounts, account, day });
-    if (result.skipped) { new Notice('这个账号今天没有交易记录，暂不生成日记。发生交易后会自动创建；也可以用“记一句”主动记录观察。'); return; }
-    const target = journalRuntime.dailyPath(this.settings, day, account);
-    const file = this.app.vault.getAbstractFileByPath(target);
-    if (file) await this.app.workspace.getLeaf(false).openFile(file);
+    const { account, day, target, file, available } = todayEntry(this, sourceId);
+    if (!account) { new Notice('请先连接 MT4 并选择账号。'); return false; }
+    if (!available) { new Notice('今天没有交易记录或已保存的计划、观察，不创建空白日记。'); return false; }
+    if (!file) await journalRuntime.writeDay({ vault: this.app.vault, core: journalCore, settings: this.settings, accounts: this.coordinator.accounts, account, day });
+    const note = file || this.app.vault.getAbstractFileByPath(target);
+    if (!note) return false;
+    await this.app.workspace.getLeaf(false).openFile(note);
+    return true;
   }
   currentDay(sourceId) {
     const account = this.getAccount(sourceId);
@@ -765,20 +731,14 @@ class MT4JournalPlugin extends Plugin {
     const result = await journalRuntime.writeTrade({ vault: this.app.vault, core: journalCore, settings: this.settings, accounts: this.coordinator.accounts, account, record });
     await this.app.workspace.openLinkText(result.path.replace(/\.md$/, '') + (result.subpath || '#订单 ' + record.ticket), '', false);
   }
-  async addQuickNote(day, text, sourceId, ticket) {
-    if (!String(text || '').trim()) throw new Error('请先写一句记录。');
+  async saveBlindDecision(text, sourceId, ticket) {
+    if (!String(text || '').trim()) throw new Error('请写下本次判断。');
     const account = this.getAccount(sourceId);
     if (!account) throw new Error('请先选择记录所属账号。');
-    let target;
-    if (ticket) {
-      const result = await journalRuntime.writeTrade({ vault: this.app.vault, core: journalCore, settings: this.settings, accounts: this.coordinator.accounts, account, ticket });
-      target = result.path;
-    } else {
-      await journalRuntime.writeDay({ vault: this.app.vault, core: journalCore, settings: this.settings, accounts: this.coordinator.accounts, account, day, allowEmpty: true });
-      target = journalRuntime.dailyPath(this.settings, day, account);
-    }
-    const file = this.app.vault.getAbstractFileByPath(target);
-    const context = [account ? sourceName(account, this.settings) : '', ticket ? '订单 #' + ticket.replace(/[\r\n]/g, '') : ''].filter(Boolean).join(' · ');
+    if (!ticket) throw new Error('请选择一笔交易。');
+    const result = await journalRuntime.writeTrade({ vault: this.app.vault, core: journalCore, settings: this.settings, accounts: this.coordinator.accounts, account, ticket });
+    const file = this.app.vault.getAbstractFileByPath(result.path);
+    const context = sourceName(account, this.settings) + ' · 订单 #' + ticket;
     const stamp = new Intl.DateTimeFormat('zh-CN', { timeZone: this.settings.timeZone, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(new Date());
     await this.app.vault.process(file, content => journalRuntime.insertQuickNote(content, text, stamp, context, ticket));
   }

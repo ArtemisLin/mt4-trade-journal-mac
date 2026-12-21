@@ -171,14 +171,23 @@ async function readSeries(fs,filename,symbol,period,close,count) {
     return {digits,rows};
   } finally { await file.close(); }
 }
-async function fromHistory(fs,path,directory,source,trade) {
+async function historyReader(fs,path,directory,source,trade) {
   if (!/^[a-zA-Z0-9_.#-]+$/.test(trade.symbol) || !/^[a-zA-Z0-9_. -]+$/.test(source.server) ||
       /^\.+$/.test(source.server) || !bridge.isExport(path,directory) ||
       (path.sep==='\\' && /[. ]$/.test(source.server))) invalid();
   const root=await fs.realpath(path.resolve(directory,'../../..'));
   const history=path.join(root,'history',source.server);
   if (bridge.key(path,await fs.realpath(history))!==bridge.key(path,history)) invalid();
-  const read=(period,until,count)=>readSeries(fs,path.join(history,trade.symbol+period+'.hst'),trade.symbol,period,until,count);
+  return (period,until,count)=>readSeries(fs,path.join(history,trade.symbol+period+'.hst'),trade.symbol,period,until,count);
+}
+async function minutesForPlan(fs,path,dir,source,symbol,start,end) {
+  const read=await historyReader(fs,path,dir,source,{symbol});
+  if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||end<=start||end-start>604800)invalid();
+  const {rows}=await read(1,end-60,Math.ceil((end-start)/60)+1);
+  return rows.filter(row=>row[0]>=start).map(candle);
+}
+async function fromHistory(fs,path,directory,source,trade) {
+  const read=await historyReader(fs,path,directory,source,trade);
   const close=trade.close_time,end=hour(close),start=Math.max(hour(trade.open_time),end-604800);
   const {digits,rows:h1}=await read(60,end-1,96);
   async function optional(period,until,count) {
@@ -201,4 +210,4 @@ async function fromHistory(fs,path,directory,source,trade) {
     h4:await higher(240),d1:await higher(1440)};
 }
 
-module.exports={compile,frame,events,groupedEvents,fromHistory,periods,stamp};
+module.exports={compile,frame,events,groupedEvents,fromHistory,minutesForPlan,periods,stamp};

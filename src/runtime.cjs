@@ -1,4 +1,5 @@
 'use strict';
+const planning = typeof journalPlanning === 'undefined' ? require('./planning.cjs') : journalPlanning;
 
 const bridge = typeof journalBridge === 'undefined' ? require('./bridge.cjs') : journalBridge;
 const chart = typeof journalChart === 'undefined' ? require('./chart.cjs') : journalChart;
@@ -25,6 +26,8 @@ async function ensureFolder(vault, folder) {
   let current = '';
   for (const part of folder.split('/')) {
     current = current ? current + '/' + part : part;
+    const indexed = vault.getAbstractFileByPath?.(current);
+    if (indexed?.extension != null) throw new Error('同名文件占用了目录路径：' + current);
     if (!(await vault.adapter.exists(current))) {
       try { await vault.createFolder(current); }
       catch (error) { if (!(await vault.adapter.exists(current))) throw error; }
@@ -208,7 +211,7 @@ function updateDailySections(content, records, account, core, settings) {
 async function writeDay({ vault, core, settings, accounts, account: explicit, sourceId, day, allowEmpty = false }) {
   const account = selectedAccount(accounts, sourceId, explicit);
   const target = dailyPath(settings, day, account);
-  if (!allowEmpty && !hasTradeActivity(day, account) && !(await vault.adapter.exists(target))) {
+  if (!allowEmpty && !planning.book(settings,account).some(p=>p.day===day) && !hasTradeActivity(day, account) && !(await vault.adapter.exists(target))) {
     return { path: target, created: false, changed: false, skipped: true };
   }
   const options = { ...settings, dailyFolder: accountDirectory(settings, account) };
@@ -217,7 +220,7 @@ async function writeDay({ vault, core, settings, accounts, account: explicit, so
     .sort((a, b) => a.open_time - b.open_time || a.ticket.localeCompare(b.ticket));
   const update = text => {
     const next=withAccountMetadata(core.replaceManagedBlock(text, block), account);
-    return updateDailySections(next, records, account, core, options);
+    return planning.originals(updateDailySections(next, records, account, core, options),planning.book(settings,account),day);
   };
   let file = vault.getAbstractFileByPath(target);
   if (!file && await vault.adapter.exists(target)) throw new Error('文件已存在但 Obsidian 尚未完成索引，稍后重试：' + target);
@@ -326,6 +329,7 @@ class SyncCoordinator {
   constructor({ vault, fs, path, core, settings, accounts = {}, persist = async () => {}, now = () => Date.now(), renderReview = chart.render }) {
     Object.assign(this, { vault, fs, path, core, settings, accounts, persist, now, renderReview });
     this.sourceFiles = new Map(); this.fileVersions = new Map(); this.dirtyDays = new Set(); this.dirtyTrades = new Set();
+    this.pendingFolders = new Set();
     this.stateDirty = assignAccountFolders(accounts);
     for (const account of listAccounts(accounts)) for (const record of Object.values(account.records || {})) {
       if (isExecutedTrade(record) && (!settings.startDate || !record.close_time || record.openDay >= settings.startDate || record.closeDay >= settings.startDate)) this.markTrade(account.source.id, record.ticket);
@@ -468,6 +472,28 @@ class SyncCoordinator {
     });
     return attached;
   }
+  async prepareAccountFolders() {
+    if (!this.pendingFolders.size) return;
+    // MT4 leaves the previous login's snapshot on disk after a switch.
+    const latest = new Map();
+    for (const a of listAccounts(this.accounts)) {
+      const terminal = a.source.terminal_id;
+      latest.set(terminal, Math.max(latest.get(terminal) || 0, a.captured_at_utc));
+    }
+    for (const id of this.pendingFolders) {
+      const a = this.accounts[id];
+      try {
+        if (a?.connected === true && a.captured_at_utc === latest.get(a.source.terminal_id)) {
+          const folder = accountDirectory(this.settings, a);
+          if (!this.vault.getFolderByPath?.(folder)) await ensureFolder(this.vault, folder);
+        }
+        this.pendingFolders.delete(id);
+      } catch (error) {
+        // Retry when the vault is writable, even if the source file is unchanged.
+        this.errors.push('账号目录：' + error.message);
+      }
+    }
+  }
   async _sync({ forceRead = false } = {}) {
     this.errors = []; this.warnings = [];
     const result = { inserted: 0, updated: 0, unchanged: 0, readFiles: 0, writtenDays: 0, writtenTrades: 0, writtenScreenshots: 0, missingDirs: 0 };
@@ -514,6 +540,10 @@ class SyncCoordinator {
         for (const record of Object.values(merged.account.records || {})) {
           if (isExecutedTrade(record) && tradeFingerprint(record) !== tradeFingerprint(previous?.records?.[record.ticket])) this.markTrade(snapshot.source.id, record.ticket);
         }
+        planning.reconcile(this,merged.account);
+        if (snapshot.connected === true && snapshot.captured_at_utc === merged.account.captured_at_utc) {
+          this.pendingFolders.add(snapshot.source.id);
+        }
         for (const key of ['inserted', 'updated', 'unchanged']) result[key] += merged[key] || 0;
         for (const day of merged.changedDays || []) if (!this.settings.startDate || day >= this.settings.startDate) this.markDay(day, snapshot.source.id);
         this.warnings.push(...(merged.warnings || [])); this.fileVersions.set(filename, version);
@@ -522,6 +552,7 @@ class SyncCoordinator {
     }
     if (assignAccountFolders(this.accounts)) this.stateDirty = true;
     if (this.stateDirty) { await this.persist(this.accounts); this.stateDirty = false; }
+    await this.prepareAccountFolders();
     for (const key of [...this.dirtyDays].sort()) {
       try {
         const [sourceId, day] = JSON.parse(key);

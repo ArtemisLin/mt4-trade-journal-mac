@@ -50,7 +50,11 @@ async function loadBundle(t, accounts = {}, fresh = false, platform = process.pl
     registerView() {}
     registerMarkdownCodeBlockProcessor(lang,fn) { processors.set(lang,fn); }
     addSettingTab() {}
-    addRibbonIcon() {}
+    addRibbonIcon(icon,title,click) {
+      const button={icon,title,click,setAttribute(k,v){this[k]=v}};
+      (this.ribbon||=[]).push(button);
+      return button;
+    }
     addStatusBarItem() { return { addClass() {}, addEventListener() {}, setText() {} }; }
     addCommand(command) { commands.push(command); }
   }
@@ -86,6 +90,7 @@ async function loadBundle(t, accounts = {}, fresh = false, platform = process.pl
   };
   vm.runInNewContext(await fs.readFile(path.join(__dirname, '../main.js'), 'utf8'), context);
   const plugin = new context.module.exports();
+  plugin.testModal=obsidian.Modal;
   await plugin.onload();
   assert.equal(typeof layoutReady, 'function');
   layoutReady();
@@ -97,7 +102,8 @@ async function loadBundle(t, accounts = {}, fresh = false, platform = process.pl
 
 test('the shipped bundle waits for account identity, then creates and opens that account daily note via Vault APIs', async t => {
   const f = await loadBundle(t);
-  for (const id of ['open-today', 'quick-note', 'sync-now', 'open-panel']) assert.ok(f.commands.some(command => command.id === id));
+  assert.ok(!f.commands.some(command => command.id === 'quick-note'));
+  for (const id of ['open-today', 'sync-now', 'open-panel']) assert.ok(f.commands.some(command => command.id === id));
   assert.equal(f.files.size, 0, 'an unconnected plugin must not create an ownerless daily note');
   await f.plugin.openToday();
   assert.equal(f.files.size, 0);
@@ -127,7 +133,7 @@ test('the shipped bundle waits for account identity, then creates and opens that
   assert.equal(f.savedData.settings.journalLayoutVersion, 4);
 });
 
-test('an empty live account stays fileless until an explicit nonempty quick note, without changing demo notes', async t => {
+test('an empty day stays fileless, existing diaries open untouched, and blind notes require an order', async t => {
   const options = { dateBasis: 'server', timeZone: 'UTC', startDate: '' };
   const demo = core.mergeSnapshot(null, snapshot(), options).account;
   const live = core.mergeSnapshot(null, snapshot({ id: 'live-account', type: 'live', login: '98765', empty: true }), options).account;
@@ -142,18 +148,15 @@ test('an empty live account stays fileless until an explicit nonempty quick note
   assert.equal(f.opened, undefined);
   assert.equal(f.files.has(liveTarget), false, 'opening a zero-trade date must not create a blank diary');
   assert.ok(f.notices.some(message => message.includes('今天没有交易记录')));
-  await assert.rejects(f.plugin.addQuickNote(liveDay, '  ', 'live-account', ''), /先写/);
-  assert.equal(f.files.has(liveTarget), false, 'an empty quick note cannot create a blank diary');
-  await f.plugin.addQuickNote(liveDay, '空账户手工备注。', 'live-account', '');
-  assert.match(f.files.get(liveTarget), /空账户手工备注/);
+  await assert.rejects(f.plugin.saveBlindDecision('x', 'live-account', ''), /交易/);
+  assert.equal(f.files.has(liveTarget), false);
+  f.files.set(liveTarget, '原有手记');
   await f.plugin.openToday('live-account');
-  assert.equal(f.opened, liveTarget, 'an existing manually written observation can still be opened');
-  assert.match(f.files.get(liveTarget), /实盘账户-98765/);
-  assert.doesNotMatch(f.files.get(liveTarget), /账户：12345/);
+  assert.equal(f.opened, liveTarget);
+  assert.equal(f.files.get(liveTarget), '原有手记');
   assert.equal(f.files.get(demoTarget), demoBefore);
-
   const beforeInvalid = [...f.files.entries()];
-  await assert.rejects(f.plugin.addQuickNote(liveDay, '无归属测试 C。', 'missing-source', ''), /账号/);
+  await assert.rejects(f.plugin.saveBlindDecision('x', 'missing-source', '1001'), /账号/);
   assert.deepEqual([...f.files.entries()], beforeInvalid);
 
   const demoAccount = f.plugin.coordinator.accounts['demo-account'];
@@ -162,7 +165,7 @@ test('an empty live account stays fileless until an explicit nonempty quick note
   assert.equal(f.opened, demoTrade);
   assert.equal(f.openedSubpath, '#订单 1001');
   const dailyBefore = f.files.get(demoTarget);
-  await f.plugin.addQuickNote(demoDay, '测试订单 A。', 'demo-account', '1001');
+  await f.plugin.saveBlindDecision('测试订单 A。', 'demo-account', '1001');
   assert.match(f.files.get(demoTrade), /测试订单 A/);
   assert.notEqual(f.files.get(demoTarget), dailyBefore, 'ticket-specific quick notes belong in the daily file');
   assert.equal(demoTrade, demoTarget);
@@ -172,7 +175,7 @@ test('an empty live account stays fileless until an explicit nonempty quick note
   await f.plugin.syncNow(true);
   assert.match(f.files.get(demoTarget), /测试订单 A/);
   assert.equal(f.files.size, 2, 'subsequent sync does not recreate per-trade files');
-  await assert.rejects(f.plugin.addQuickNote(liveDay, '缺少订单测试 D。', 'live-account', '1001'), /交易/);
+  await assert.rejects(f.plugin.saveBlindDecision('缺少订单测试 D。', 'live-account', '1001'), /交易/);
 });
 
 
@@ -192,7 +195,7 @@ test('opening or annotating a cross-day trade targets its original daily segment
   await f.plugin.openTrade('1001', 'demo-account');
   assert.equal(f.opened, entryDay);
   assert.equal(f.openedSubpath, '#订单 1001');
-  await f.plugin.addQuickNote(record.closeDay, '跨日测试 B。', 'demo-account', '1001');
+  await f.plugin.saveBlindDecision('跨日测试 B。', 'demo-account', '1001');
   assert.match(f.files.get(entryDay).split('## 订单 1001')[1], /跨日测试 B/);
   assert.doesNotMatch(f.files.get(exitDay), /跨日测试 B/);
   assert.ok([...f.files.keys()].every(name => !name.includes('/逐笔日志/')));
@@ -341,4 +344,28 @@ test('existing installs keep configured sources and do not see first-run UI',asy
   const f=await loadBundle(t);
   assert.equal(f.plugin.setupModal,undefined);
   assert.equal(f.plugin.settings.sourceDirs[0],f.scratch);
+});
+
+test('the only ribbon button opens calculation directly and keeps the sidebar command available',async t=>{
+  const {plugin,commands}=await loadBundle(t);
+  assert.equal(plugin.ribbon.length,1);
+  const [button]=plugin.ribbon;
+  assert.equal(button.icon,'calculator');
+  assert.match(button['aria-label'],/开仓计算/);
+  assert.ok(commands.find(c=>c.id==='open-panel'));
+  const selected={source:{id:'demo'}};
+  plugin.getAccount=()=>selected;
+  const modals=[];
+  // Capture the real bundled modal instance without rendering the Obsidian DOM.
+  const original=plugin.openView;
+  plugin.openView=()=>assert.fail('unexpected sidebar');
+  const capture=plugin.testModal.prototype.open;
+  plugin.testModal.prototype.open=function(){modals.push(this)};
+  button.click();
+  assert.equal(modals.length,1);assert.equal(modals[0].tab,'form');assert.equal(modals[0].id,'demo');
+  commands.find(c=>c.id==='decision-stats').callback();assert.equal(modals[1].tab,'stats');
+  plugin.getAccount=()=>null;
+  let setup=false;plugin.openSetup=()=>{setup=true};
+  button.click();assert.equal(setup,true);assert.equal(modals.length,2);
+  plugin.testModal.prototype.open=capture;plugin.openView=original;
 });

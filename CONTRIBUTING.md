@@ -19,3 +19,7 @@
 - 运行 `python3 package-release.py --bridge /path/to/MT4JournalBridge.ex4`。源码和二进制均须匹配仓库内的校验值。核对桌面 ZIP 的七个文件，其中 mt4 只放 .ex4，source 只放 .mq4。禁止加入配置、缓存、账户、交易记录、图片、编译日志或本机路径。
 - 在通过核验的提交上创建与版本完全相同的标签，不加 v。GitHub Release 只上传 dist/版本号/ 中的八个附件，包括插件三件套、.ex4、.mq4、SHA256SUMS.txt、MT4-Trade-Journal.zip 和内容相同的 MT4-Trade-Journal-Mac.zip。插件中的链接按版本定位，请保留历史附件。
 - 正式发布后匿名下载并比对校验值。确认 Obsidian 社区已更新。MT4 采集器若有变更，须明确说明手动替换和重新挂载的步骤。
+
+### Planning snapshot
+
+Bridge 1.05 adds optional planning data to schema 1. Disconnected or stale feeds produce null. The chart symbol, bid/ask timestamp, tick size/value, volume limits, account equity, balance, margin, stop-out mode, last closed H1 ATR and selected AccountFreeMarginCheck results are local only. No order operations or remote calls. An unavailable quote must never block existing journal ingestion. Test with fictional records and keep account caches out of the repository.

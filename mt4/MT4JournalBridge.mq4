@@ -1,6 +1,6 @@
 #property strict
 #property copyright "Gu Yu"
-#property version   "1.04"
+#property version   "1.05"
 #property description "Read-only local trade journal bridge for MT4 Trade Journal."
 #property description "Exports account snapshots to MQL4/Files/MT4JournalBridge."
 
@@ -425,6 +425,54 @@ void ExportReviews(const ReviewTrade &trades[], const long login, const string s
    }
 }
 
+// Optional read-only planning data. Margin checks are local MT4 estimates for
+// the indicated volume at the current quote. Never extrapolate hedged margin.
+string FreeAfter(const string sym, const int side, const double lots)
+{
+   ResetLastError();
+   double free_after=AccountFreeMarginCheck(sym,side,lots);
+   int err=GetLastError();
+   if(err==134) return "\"insufficient\"";
+   if(err!=0 || !MathIsValidNumber(free_after)) return "null";
+   return JsonNumber(free_after,8);
+}
+
+string PlanningData(const bool fresh)
+{
+   string sym=Symbol();
+   double low=MarketInfo(sym,MODE_MINLOT),step=MarketInfo(sym,MODE_LOTSTEP),high=MarketInfo(sym,MODE_MAXLOT);
+   datetime tick=(datetime)MarketInfo(sym,MODE_TIME);
+   if(!fresh || tick<=0 || tick>TimeCurrent() || TimeCurrent()-tick>30 || low<=0 || step<=0 || high<low) return "null";
+   string data="{\"symbol\":"+JsonString(sym);
+   data+=",\"tick\":"+JsonInteger(tick);
+   data+=",\"bid\":"+JsonNumber(MarketInfo(sym,MODE_BID),10);
+   data+=",\"ask\":"+JsonNumber(MarketInfo(sym,MODE_ASK),10);
+   data+=",\"balance\":"+JsonNumber(AccountBalance(),8);
+   data+=",\"equity\":"+JsonNumber(AccountEquity(),8);
+   data+=",\"used\":"+JsonNumber(AccountMargin(),8);
+   data+=",\"free\":"+JsonNumber(AccountFreeMargin(),8);
+   data+=",\"level\":"+JsonNumber(AccountInfoDouble(ACCOUNT_MARGIN_LEVEL),6);
+   data+=",\"stopMode\":"+JsonInteger(AccountStopoutMode());
+   data+=",\"stopOut\":"+JsonInteger(AccountStopoutLevel());
+   data+=",\"min\":"+JsonNumber(low,8)+",\"step\":"+JsonNumber(step,8)+",\"max\":"+JsonNumber(high,8);
+   data+=",\"contract\":"+JsonNumber(MarketInfo(sym,MODE_LOTSIZE),8);
+   data+=",\"tickSize\":"+JsonNumber(SymbolInfoDouble(sym,SYMBOL_TRADE_TICK_SIZE),10);
+   data+=",\"tickValue\":"+JsonNumber(MarketInfo(sym,MODE_TICKVALUE),10);
+   data+=",\"minDistance\":"+JsonNumber(MarketInfo(sym,MODE_STOPLEVEL)*MarketInfo(sym,MODE_POINT),10);
+   data+=",\"atr\":"+JsonNumber(iATR(sym,PERIOD_H1,14,1),10);
+   data+=",\"margin\":[";
+   int steps[15]={0,1,2,3,4,5,6,7,8,9,14,19,29,49,99};
+   for(int i=0;i<ArraySize(steps);i++)
+   {
+      double amount=NormalizeDouble(low+step*steps[i],8);
+      if(amount>high+0.00000001) break;
+      if(i>0) data+=",";
+      data+="["+JsonNumber(amount,8)+","+FreeAfter(sym,OP_BUY,amount)+","+FreeAfter(sym,OP_SELL,amount)+"]";
+   }
+   ResetLastError();
+   return data+"]}";
+}
+
 void ScanAndPublish()
 {
    long login = AccountInfoInteger(ACCOUNT_LOGIN);
@@ -619,6 +667,9 @@ void ScanAndPublish()
    string state = "\"source\":" + source + ",\"connected\":" + JsonBool(connected);
    state += ",\"server_utc_offset_minutes\":" + offset_json;
    state += ",\"history\":" + history + ",\"orders\":" + orders_json + ",\"warnings\":" + warnings;
+   string planning = PlanningData(connected && offset_available);
+   if(g_invalid_number) { planning = "null"; g_invalid_number = false; }
+   state += ",\"planning\":" + planning;
    uint elapsed = (uint)(now_tick - g_last_write_tick);
    // Check one timer period early so ordinary 2-second scheduling yields a
    // heartbeat within about 15 seconds (normally 14), rather than at 16.
