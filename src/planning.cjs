@@ -27,6 +27,16 @@ function holdings(account,symbol){
   const lots=side=>asLots(sum(active.filter(r=>r.symbol===symbol&&r.type===side).map(r=>r.lots)));
   return {long:lots('buy'),short:lots('sell'),others:active.some(r=>r.symbol!==symbol)};
 }
+// Existing positions are already marked to the snapshot. For an edited entry,
+// move only their unrealized P&L from that quote to the proposed fill.
+function atEntry(i){
+  const old=i.long-i.short;
+  return i.equity+(positive(i.marketEntry)?old*i.value*(i.entry-i.marketEntry):0);
+}
+function validLots(i,n){
+  return positive(n)&&positive(i.min)&&positive(i.step)&&n>=i.min-1e-8&&
+    n<=(i.max??Infinity)+1e-8&&onGrid(n-i.min,i.step);
+}
 function calculate(i,{preview=false}={}) {
   const {side,entry,sl,tp,equity,value,spread,fee,min,step,max,long,short,budget,tickSize,minDistance}=i;
   if(!['buy','sell'].includes(side)||!String(i.symbol||'').trim())throw Error('请选择品种和方向。');
@@ -56,19 +66,78 @@ function calculate(i,{preview=false}={}) {
   const lots=i.mode==='budget'?cap:i.lots;
   if(i.mode==='budget'&&money===null)throw Error('请填写本笔风险预算占净值的百分比。');
   if(i.mode==='budget'&&cap===0)return {lots:0,cap,money,minimum:perLoss*min};
-  if(!positive(lots)||lots<min-1e-8||lots>(max??Infinity)+1e-8||!onGrid(lots-min,step))throw Error('手数不符合规格。最小 '+min+'，步长 '+step+'。');
+  if(!validLots(i,lots))throw Error('手数不符合规格。最小 '+min+'，步长 '+step+'。');
   const risk=lots*perLoss,win=partial?null:lots*perWin,old=long-short,after=old+sign*lots;
-  const oldChange=old*value*(sl-entry+sign*spread),impact=oldChange-risk;
+  const toEntry=atEntry(i)-equity;
+  const oldChange=toEntry+old*value*(sl-entry+sign*spread),impact=oldChange-risk;
   const gross=long+short+lots;
   const result={lots,cap,money,risk,win,ratio:partial?null:win/risk,breakEven:partial?null:risk/(risk+win),fraction:risk/equity,
     gross:asLots(gross),old:asLots(old),after:asLots(after),sensitivity:after*value,oldChange,impact,
     leverage:entry*value*gross/equity,atrRatio:positive(i.atr)?distance/i.atr:null,
     stress:[-50,-20,-10,-5,5,10,20,50].filter(delta=>entry+delta>0).map(delta=>{
-      const change=delta*after*value-(spread*value+fee)*lots;
+      const change=toEntry+delta*after*value-(spread*value+fee)*lots;
       return {delta,change,fraction:change/equity};
     })};
   if(Object.values(result).some(x=>typeof x==='number'&&!Number.isFinite(x))||risk<=0)throw Error('输入超出计算范围。');
   return result;
+}
+// One account, one moving symbol. Keep MT4's post-order margin estimate fixed.
+// Never scale a different volume's margin, particularly for hedged positions.
+function stopScenario(i,lots,q=null,{others=false,stale=false}={}){
+  const {side,entry,equity,long,short,value,spread,fee,sl,tickSize}=i;
+  const buy=side==='buy',dir=buy?1:-1,mark=entry-dir*spread;
+  if(!['buy','sell'].includes(side)||!i.symbol||!validLots(i,lots)||![entry,equity,value,mark].every(positive)||
+    ![long,short,spread,fee].every(n=>Number.isFinite(n)&&n>=0)||
+    (positive(tickSize)&&!onGrid(entry,tickSize)))return {state:'invalid'};
+  if(stale||q&&(q.symbol!==i.symbol||!close(q.equity,equity)))return {state:'stale'};
+  if(others)return {state:'others'};
+  const mode=q?q.stopMode:i.stopMode,level=q?q.stopOut:i.stopOut;
+  if(![0,1].includes(mode)||!Number.isFinite(level)||level<0)return {state:'rule'};
+  const current=q?(buy?q.ask:q.bid):null;
+  const adjusted=!!q&&!close(entry,current);
+  const before=atEntry({...i,marketEntry:current});
+  const floor=m=>mode===0?m*level/100:m+level;
+  if(q&&q.used>0&&Math.min(equity,before)<=floor(q.used)+1e-8)return {state:'prior'};
+  const free=q?.margin?.find(r=>close(lots,r[0]))?.[buy?1:2];
+  if(free==='insufficient'||Number.isFinite(free)&&free<=0)return {state:'insufficient'};
+  // Only infer used margin where the snapshot agrees with standard free margin.
+  const standard=q&&q.used>=0&&Number.isFinite(q.free)&&Math.abs(equity-q.used-q.free)<=.011;
+  if(q&&!standard)return {state:'nonstandard'};
+  const automatic=standard&&Number.isFinite(free);
+  const margin=automatic?equity-free:i.postMargin;
+  if(!positive(margin))return {state:automatic?'nonstandard':'margin'};
+  if(before<=margin)return {state:'insufficient'};
+  const trigger=floor(margin),start=before-lots*(spread*value+fee);
+  const netLots=asLots(long-short+dir*lots),slope=netLots*value;
+  if(![start,trigger,slope].every(Number.isFinite))return {state:'invalid'};
+  const digits=positive(tickSize)?Math.max(2,tickSize.toFixed(10).split('.')[1].replace(/0+$/,'').length):4;
+  const result={mode,level,margin,trigger,start,netLots,slope,adjusted,automatic:!!automatic,
+    basis:buy?'Bid':'Ask',digits};
+  if(start<=trigger+1e-8)return {...result,state:'immediate'};
+  if(slope===0)return {...result,state:'flat'};
+  const price=mark+(trigger-start)/slope;
+  if(!Number.isFinite(price))return {state:'invalid'};
+  if(price<=0)return {...result,state:'outside'};
+  const hasStop=positive(sl)&&dir*(mark-sl)>1e-10&&(!positive(tickSize)||onGrid(sl,tickSize));
+  const atStop=hasStop?start+slope*(sl-mark):null;
+  const gap=hasStop?dir*(sl-price):null;
+  const state=slope*dir<0?'opposite':!hasStop?'price':
+    Math.abs(gap)<Math.max(1e-8,(tickSize||0)-1e-8)?'near':gap>0?'stopFirst':'outFirst';
+  return {...result,state,price,atStop,gap};
+}
+const stopLabels={
+  recheck:'参数已改，请在开仓计算中重新核对保证金与强平价',
+  invalid:'请核对入场价、手数和合约',stale:'快照失效，请刷新报价',others:'有其他品种持仓，无法单独推算',
+  rule:'请补充强平规则',margin:'请补充开仓后总保证金',nonstandard:'无法从快照核实保证金',
+  prior:'原仓可能在入场前触及强平',insufficient:'预计保证金不足，可能无法开仓',
+  immediate:'入场即可能触及强平',flat:'多空相抵，无单一强平价',outside:'正价范围内未算出触发点',
+  opposite:'净仓与本单反向',price:'填止损可比较先后',near:'止损与强平接近或重合',stopFirst:'预计先到止损',outFirst:'可能先强平'
+};
+function stopPrice(s){
+  return s.price==null?'—':s.basis+(s.slope>0?' 跌至约 ':' 涨至约 ')+fmt(s.price,s.digits);
+}
+function stopRule(s,currency){
+  return s.mode===0?'保证金水平 '+s.level+'%':'可用保证金 '+fmt(s.level)+' '+currency;
 }
 function stats(records) {
   const rows=records.filter(r=>trade(r)&&r.close_time).sort((a,b)=>a.close_time-b.close_time||a.ticket.localeCompare(b.ticket));
@@ -100,7 +169,7 @@ function matches(account,plans){
   for(const plan of pending){
     const all=candidates(plan,account,plans,true),r=all[0];
     if(all.length!==1||!plan.auto||!candidates(plan,account,plans).length||!r.detected_open_at||
-       r.detected_open_at<plan.created||r.first_seen_at<plan.created||r.open_time<=plan.at||
+       r.detected_open_at<(plan.editedAt??plan.created)||r.first_seen_at<(plan.editedAt??plan.created)||r.open_time<=plan.at||
        pending.some(p=>p!==plan&&candidates(p,account,plans,true).some(x=>x.ticket===r.ticket)))continue;
     result.push([plan.id,r.ticket]);
   }
@@ -115,6 +184,65 @@ function outcome(p,account){
   const total=closed?sum(rows.map(net)):null;
   return {closed,lots:asLots(lots),entry:average('open_price'),exit:closed?average('close_price'):null,
     total,r:closed&&p.calc.risk?total/p.calc.risk:null,adjustments:sum(rows.map(r=>(r.orderChanges||[]).filter(e=>e.kind!=='opened'&&e.kind!=='closed'&&(e.changes?.stop_loss||e.changes?.take_profit)).length))};
+}
+// Reconstruct the first observed *open position*. A pending order may have
+// different protection, and a history-only import knows only the final stop.
+function firstPosition(r){
+  const changes=r.orderChanges||[];
+  const opened=changes.findIndex(e=>e.kind==='opened');
+  const observed=positive(r.detected_open_at)&&(opened>=0||r.detected_open_at===r.first_seen_at);
+  const after=changes.slice(opened+1);
+  const first=key=>{
+    const change=after.find(e=>e.changes?.[key]);
+    return change?change.changes[key].from:r[key];
+  };
+  const stop=opened<0&&r.initial_stop_observed?.observed_at_utc===r.detected_open_at?
+    r.initial_stop_observed.value:first('stop_loss');
+  const changesSL=after.filter(e=>e.kind!=='closed'&&e.changes?.stop_loss).length;
+  return {lots:first('lots'),entry:first('open_price'),sl:observed?stop:null,
+    tp:observed?first('take_profit'):null,changesSL,observed};
+}
+function execution(p,account){
+  if(p.observe||p.cancelled||!positive(p.calc?.lots)||new Set(p.tickets).size!==p.tickets.length)return null;
+  const o=outcome(p,account);
+  if(!o)return null;
+  const i=p.input,c=p.calc,rows=p.tickets.map(t=>firstPosition(account.records[t]));
+  if(!rows.every(r=>positive(r.lots)&&positive(r.entry)))return null;
+  const quantity=sum(rows.map(r=>r.lots)),lots=asLots(quantity);
+  const entry=sum(rows.map(r=>r.lots*r.entry))/quantity;
+  const side=i.side==='buy'?1:-1;
+  const protect=key=>{
+    const vals=rows.map(r=>r[key]);
+    if(vals.some(v=>!Number.isFinite(v)||v<0))return {text:'未采集'};
+    if(vals.every(v=>v===0))return {text:'未设'};
+    if(vals.some(v=>v===0))return {text:'部分未设'};
+    if(vals.some(v=>!close(v,vals[0])))return {text:'多档'};
+    return {text:String(vals[0]),value:vals[0]};
+  };
+  const sl=protect('sl'),tp=protect('tp');
+  const canEstimate=positive(i.value)&&Number.isFinite(i.fee)&&i.fee>=0&&
+    rows.every(r=>positive(r.sl)&&side*(r.entry-r.sl)>=0);
+  const risk=canEstimate?sum(rows.map(r=>r.lots*(side*(r.entry-r.sl)*i.value+i.fee))):null;
+  const notes=[];
+  if(rows.length>1)notes.push(rows.length+' 单合计，入场按手数加权。');
+  if(rows.some(r=>r.observed))notes.push('止损、止盈取首次采到的持仓值，可能已改动。');
+  if(rows.some(r=>!r.observed))notes.push('缺少持仓时快照，未用平仓记录倒推。');
+  if(risk!=null)notes.push('风险按计划合约与预留费用逐单估算。');
+  else if(sl.text!=='未采集')notes.push('止损未设或已越过入场价，无法估算初始风险。');
+  const fields=[['手数',c.lots,lots],['入场价',i.entry,entry],['止损价',i.sl,sl.value,sl.text],
+    ['止盈价',i.tp,tp.value,tp.text],['风险估算 · '+i.currency,c.risk,risk]];
+  const table=fields.map(([name,planned,actual,label],index)=>{
+    const money=index===4;
+    const format=v=>!Number.isFinite(v)?'—':money?fmt(v):String(asLots(v));
+    const change=Number.isFinite(actual)&&Number.isFinite(planned)?
+      Number((actual-planned).toFixed(money?2:8)):null;
+    return [name,format(planned),label??format(actual),change==null?'—':change===0?'一致':(change>0?'+':'')+format(change)];
+  });
+  const changesSL=sum(rows.map(r=>r.changesSL));
+  const result=o.closed?'净盈亏 '+fmt(o.total)+' '+i.currency+' · '+fmt(o.r)+'R':'尚未全部平仓';
+  return {table,lots,entry,risk,changesSL,lotDelta:asLots(lots-c.lots),
+    stopKnown:rows.every(r=>r.observed&&Number.isFinite(r.sl)),
+    result,notes:notes.join(''),closed:o.closed};
 }
 // Exclude both boundary minutes; HST bars are Bid. Shorts need an estimated Ask.
 function excursions(series,r,spread){
@@ -140,7 +268,7 @@ function verify(rows,i,at,end){
   }
   return time===end?'到期未触及':'未知（行情不足或尚未到期）';
 }
-module.exports={trade,net,sum,fmt,pct,direction,snapshot,holdings,calculate,stats,candidates,matches,outcome,excursions,verify};
+module.exports={validLots,execution,trade,net,sum,fmt,pct,direction,snapshot,holdings,calculate,stopScenario,stopLabels,stopPrice,stopRule,stats,candidates,matches,outcome,excursions,verify};
 
 // Render private originals outside all sync-owned blocks. Reconciliation may
 // change the index and the comparisons, but never rewrites an existing original.
@@ -149,16 +277,29 @@ function book(settings,account){
   return (settings.planBook||[]).filter(p=>p.source===account.source.id&&/^[a-z0-9-]+$/.test(p.id));
 }
 function stamp(t){return new Date(t*1000).toISOString().slice(0,19).replace('T',' ')}
-function original(p){
+function planNumbers(p){
   const i=p.input,c=p.calc;
-  const lines=['### 开仓计划 '+p.id,'','> [!note] '+stamp(p.at)+' · '+safe(i.symbol)+' · '+direction(i.side)+' · '+(p.observe?'仅观察':'开仓前')+(p.approx?' · 服务器时间估计':''),
+  const lines=[
   '> 入场 '+i.entry+'　止损 '+i.sl+'　止盈 '+i.tp+'　'+(c.lots?c.lots+' 手':'预算不足最小手数'),
   '> 净值 '+fmt(i.equity)+' '+safe(i.currency)+'　原有多 '+i.long+' / 空 '+i.short+' 手　'+(i.budget==null?'未设预算':'预算 '+i.budget+'%'),
   '> 每手价格变动 1 的盈亏 '+i.value+'　点差 '+i.spread+'　每手另计成本 '+i.fee+'　最小 '+i.min+' / 步长 '+i.step];
   if(c.lots)lines.push('> 预计亏 '+fmt(c.risk)+'（'+pct(c.fraction)+'）　预计赚 '+fmt(c.win)+'　盈亏比 '+fmt(c.ratio)+'　保本胜率 '+pct(c.breakEven),
     '> 开单后总量 '+c.gross+' 手　净量 '+c.after+' 手　新单止损情景变化 '+fmt(c.impact)+'（旧仓不动）');
   if(i.used!=null||i.free!=null)lines.push('> 当前已用保证金 '+fmt(i.used)+'　可用 '+fmt(i.free)+'　按现价试算开仓后可用 '+(i.afterFree==='insufficient'?'不足':fmt(i.afterFree)));
+  const s=c.stop;
+  if(s&&stopLabels[s.state]){
+    lines.push('> 强平情景　'+(s.price!=null?stopPrice(s)+'　':'')+stopLabels[s.state]+
+      (s.state==='stopFirst'?'　止损时净值约 '+fmt(s.atStop)+' '+safe(i.currency):''));
+    if(s.margin!=null)lines.push('> '+stopRule(s,safe(i.currency))+'　触发净值约 '+fmt(s.trigger)+'　开仓后总保证金约 '+fmt(s.margin)+
+      (s.automatic?'（快照估算）':'（手填）')+'　假设不平仓、保证金和点差固定'+(s.adjusted?'，计划价与快照不同':''));
+  }
   if(i.atr)lines.push('> H1 ATR(14) '+i.atr+'　止损距离 '+fmt(c.atrRatio)+' ATR');
+  return lines;
+}
+function original(p){
+  const i=p.input;
+  const lines=['### 开仓计划 '+p.id,'','> [!note] '+stamp(p.at)+' · '+safe(i.symbol)+' · '+direction(i.side)+' · '+(p.observe?'仅观察':'开仓前')+(p.approx?' · 服务器时间估计':''),
+    ...planNumbers(p)];
   for(const [k,label] of Object.entries({period:'判断周期',strategy:'策略',why:'入场依据',invalid:'失效条件',mind:'当时的想法',adjust:'预先设想的调整条件',hold:'预计持有（分钟）',belief:'自估净赚概率（%）',event:'事件与隔夜安排'})){
     if(i[k]!=null&&i[k]!=='')lines.push('> '+label+'　'+safe(i[k]));
   }
@@ -177,13 +318,13 @@ function originals(text,plans,day){
   return text;
 }
 function comparison(p,account,folder){
-  const o=outcome(p,account);if(!o)return '';
-  const i=p.input;
-  return '[['+folder+'/'+p.day+'#开仓计划 '+p.id+'|查看开仓前原文]]'+
-    ' · 原计划 '+i.entry+' / 止损 '+i.sl+' / 止盈 '+i.tp+' · '+p.calc.lots+' 手 · 初始风险 '+fmt(p.calc.risk)+
-    '  \n计划合计 '+p.tickets.length+' 张订单 · 成交均价 '+Number(o.entry.toFixed(8))+' · '+o.lots+' 手 · 已记录调整 '+o.adjustments+' 次'+
-    (o.closed?' · 实际净额 '+fmt(o.total)+' · '+fmt(o.r)+'R':' · 尚未全部平仓')+
-    '  \n开仓前想法　'+safe(i.mind||'未填写')+' · 依据　'+safe(i.why||'未填写');
+  const x=execution(p,account);
+  if(!x)return '';
+  return '\n**计划与实际** · [['+folder+'/'+p.day+'#开仓计划 '+p.id+'|查看开仓前原文]] · '+safe(x.result)+
+    '\n\n| 项目 | 计划 | 实际 | 差值 |\n| --- | ---: | ---: | ---: |\n'+
+    x.table.map(row=>'| '+row.map(safe).join(' | ')+' |').join('\n')+
+    '\n\n'+x.notes+(x.changesSL?' 记录到止损调整 '+x.changesSL+' 次。':'')+
+    '  \n开仓前想法　'+safe(p.input.mind||'未填写')+' · 依据　'+safe(p.input.why||'未填写');
 }
 function index(p,account,folder){
   const links=p.tickets.map(t=>account.records[t]?'[['+folder+'/'+account.records[t].openDay+'#订单 '+t+'|#'+t+']]':'#'+t).join('、');
@@ -204,7 +345,54 @@ function reconcile(coordinator,account){
     }
   }
 }
-Object.assign(module.exports,{book,originals,comparison,index,reconcile,stamp});
+// Normal synchronization never rewrites a plan. An explicit edit owns only
+// the generated numeric rows between this exact heading and its matching ID.
+function editBlock(text,p){
+  const heading='### 开仓计划 '+p.id,marker='<!-- mt4-plan-'+p.id+' -->';
+  const start=text.indexOf(heading),end=text.indexOf(marker);
+  if(!/^[a-z0-9-]+$/.test(p.id)||start<0||end<=start||start!==text.lastIndexOf(heading)||
+    end!==text.lastIndexOf(marker)||(start&&text[start-1]!=='\n')||text[end-1]!=='\n')
+    throw Error('找不到唯一的计划原文，请先核对日记。');
+  const chunk=text.slice(start,end),eol=chunk.includes('\r\n')?'\r\n':'\n';
+  const rows=chunk.split(eol),expected=original(p).split('\n');
+  if(rows.slice(0,3).some((s,j)=>s.trimEnd()!==expected[j].trimEnd())||rows.slice(1).some(s=>s.startsWith('### ')))
+    throw Error('计划标题或品种已变动，已保留原文。');
+  const saved=planNumbers(p);
+  const input=/^> 入场 (\S+)　止损 (\S+)　止盈 (\S+)　(?:(\S+) 手|预算不足最小手数)$/.exec(rows[3]?.trimEnd());
+  if(!input||saved.slice(1).some((line,j)=>rows[j+4]?.trimEnd()!==line))
+    throw Error('合约或测算行已被手动修改，请先核对原文。');
+  const from=start+rows.slice(0,3).join(eol).length+eol.length;
+  const raw=rows.slice(3,3+saved.length).join(eol);
+  return {from,raw,eol,values:{entry:Number(input[1]),sl:Number(input[2]),tp:Number(input[3]),lots:input[4]?Number(input[4]):null}};
+}
+function editValues(p){
+  return {entry:p.input.entry,sl:p.input.sl,tp:p.input.tp,lots:p.calc.lots||null};
+}
+function editable(p){
+  return !p.tickets.length&&!p.cancelled&&!p.verification;
+}
+function revisePlan(p,{lots,entry,sl,tp}){
+  // Quantity in the editor is explicit even for a plan originally sized by budget.
+  const input={...p.input,mode:'lots',lots,entry,sl,tp};
+  const calc=calculate(input),s=p.calc.stop;
+  if(lots!==p.calc.lots||entry!==p.input.entry){
+    input.afterFree=null;input.postMargin=null;
+    if(s)calc.stop={state:'recheck'};
+  }else if(s?.price!=null){
+    // A stop or target edit cannot move the original account liquidation line.
+    const dir=input.side==='buy'?1:-1,gap=dir*(sl-s.price);
+    const atStop=s.start+s.slope*(sl-entry+dir*input.spread);
+    const state=s.slope*dir<0?'opposite':Math.abs(gap)<Math.max(1e-8,(input.tickSize||0)-1e-8)?'near':gap>0?'stopFirst':'outFirst';
+    calc.stop={...s,state,gap,atStop};
+  }else if(s)calc.stop={...s};
+  return {input,calc};
+}
+function replacePlanNumbers(text,block,next){
+  if(text.slice(block.from,block.from+block.raw.length)!==block.raw)throw Error('计划已变动，请重新打开编辑。');
+  const trailing=block.raw.match(/ *$/)[0];
+  return text.slice(0,block.from)+planNumbers(next).join('  '+block.eol)+trailing+text.slice(block.from+block.raw.length);
+}
+Object.assign(module.exports,{book,original,originals,comparison,index,reconcile,stamp,editValues,editable,revisePlan,editBlock,replacePlanNumbers});
 
 // Recognize USD spot gold and common broker variants without matching gold stocks.
 function gold(symbol){

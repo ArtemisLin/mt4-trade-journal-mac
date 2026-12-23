@@ -50,13 +50,25 @@ function hiddenRegions(doc,visit) {
   return hasStart && hasEnd ? ranges : [];
 }
 function presentation(doc,widgets,headings) {
-  let summary=false;
-  return hiddenRegions(doc,line=>{
+  let summary=false,plan=null;
+  const identifiers=[];
+  const regions=hiddenRegions(doc,line=>{
     if (line.text==='<!-- mt4-journal:auto:start -->') summary=true;
     if (line.text==='<!-- mt4-journal:auto:end -->') summary=false;
     if (line.text.startsWith('## ')) {
       const cls=layout.headingClass(line.text.slice(3));
       if (cls) headings.push({from:line.from,cls});
+    }
+    if(line.text.startsWith('### ')){
+      const match=layout.planHeading.exec(line.text.slice(4).trim());
+      const title=line.number+2<=doc.lines?doc.line(line.number+2).text.trim():'';
+      plan=match&&title.startsWith('> [!note] ')&&layout.planTitle.test(title.slice(10))?{id:match[1],line}:null;
+    }
+    if(plan&&line.text==='<!-- mt4-plan-'+plan.id+' -->'){
+      identifiers.push({from:plan.line.from+'### 开仓计划'.length,to:plan.line.to,inline:true},
+        {from:line.from,to:line.to});
+      headings.push({from:plan.line.from,cls:'mt4-p-heading'});
+      plan=null;
     }
     if (summary && line.text.startsWith('今日已实现净盈亏：')) {
       const data=layout.parseFacts([line.text]);
@@ -72,8 +84,9 @@ function presentation(doc,widgets,headings) {
     const data=layout.parseFacts(rows);
     if (data?.kind==='trade') widgets.push({from:doc.line(line.number+1).from,to:doc.line(line.number+rows.length).to,data});
   });
+  return regions.length?regions.concat(identifiers):regions;
 }
-function makeEditorExtension({StateField,EditorState,EditorView,Decoration,WidgetType,editorInfoField,editorLivePreviewField,isJournal}) {
+function makeEditorExtension({StateField,EditorState,EditorView,Decoration,WidgetType,ViewPlugin,editorInfoField,editorLivePreviewField,isJournal,planOptions}) {
   class FactWidget extends (WidgetType || class {}) {
     constructor(data,day) { super(); this.data=data; this.day=day; }
     eq(other) { return this.day===other.day && JSON.stringify(this.data)===JSON.stringify(other.data); }
@@ -87,7 +100,7 @@ function makeEditorExtension({StateField,EditorState,EditorView,Decoration,Widge
   const build=(state,path)=>{
     const widgets=[],headings=[];
     const regions=path ? presentation(state.doc,widgets,headings) : [];
-    const blocks=regions.map(({from,to})=>Decoration.replace({block:true}).range(from,to));
+    const blocks=regions.map(({from,to,inline})=>Decoration.replace({block:!inline}).range(from,to));
     if (regions.length && WidgetType) {
       for (const {from,to,data} of widgets) {
         blocks.push(Decoration.replace({block:true,widget:new FactWidget(data,path.slice(-13,-3))}).range(from,to));
@@ -121,6 +134,39 @@ function makeEditorExtension({StateField,EditorState,EditorView,Decoration,Widge
     });
     return safe;
   });
-  return [field,guard];
+  if(!ViewPlugin)return [field,guard];
+  // Obsidian creates the live callout widget after the Markdown postprocessor
+  // has run. Only watch the editor displaying this account's marked plan.
+  const plans=ViewPlugin.fromClass(class {
+    constructor(view){
+      this.view=view;
+      this.win=view.dom.ownerDocument.defaultView;
+      this.update(view);
+    }
+    update({state}){
+      const hasPlan=state.field(field).regions.some(r=>r.inline);
+      if(!hasPlan){this.destroy();return}
+      if(this.observer)return;
+      const enqueue=()=>{
+        if(this.frame)return;
+        this.frame=this.win.requestAnimationFrame(()=>{
+          this.frame=0;
+          if(!this.observer)return;
+          for(const box of this.view.contentDOM.querySelectorAll('.callout[data-callout="note"]')){
+            if(!box.closest('.internal-embed'))layout.stylePlan(box,data=>planOptions?.(this.view.state.field(field).path,data));
+          }
+        });
+      };
+      this.observer=new this.win.MutationObserver(enqueue);
+      this.observer.observe(this.view.contentDOM,{subtree:true,childList:true});
+      enqueue();
+    }
+    destroy(){
+      this.observer?.disconnect();this.observer=null;
+      if(this.frame)this.win.cancelAnimationFrame(this.frame);
+      this.frame=0;
+    }
+  });
+  return [field,guard,plans];
 }
 module.exports={generatedLine,hiddenRegions,presentation,makeEditorExtension};

@@ -603,16 +603,17 @@ class MT4JournalPlugin extends Plugin {
           journalRuntime.dailyPath(this.settings,day,account)===file);
       } catch (_) { return false; }
     };
+    const planOptions=(path,data)=>journalPlanOptions(this,path,data);
     this.registerMarkdownPostProcessor?.((el,ctx)=>{
-      if (isJournal(ctx.sourcePath)) journalLayout.styleReading(el,ctx.sourcePath.slice(-13,-3));
+      if (isJournal(ctx.sourcePath)) journalLayout.styleReading(el,ctx.sourcePath.slice(-13,-3),data=>planOptions(ctx.sourcePath,data));
     });
     // Use Obsidian's CodeMirror instance. No decorations in Source mode.
     if (this.registerEditorExtension) {
       const { StateField, EditorState } = require('@codemirror/state');
-      const { EditorView, Decoration, WidgetType } = require('@codemirror/view');
+      const { EditorView, Decoration, WidgetType, ViewPlugin } = require('@codemirror/view');
       const { editorInfoField, editorLivePreviewField } = require('obsidian');
       this.registerEditorExtension(journalEditor.makeEditorExtension({
-        StateField,EditorState,EditorView,Decoration,WidgetType,editorInfoField,editorLivePreviewField,isJournal
+        StateField,EditorState,EditorView,Decoration,WidgetType,ViewPlugin,editorInfoField,editorLivePreviewField,isJournal,planOptions
       }));
     }
     this.registerMarkdownCodeBlockProcessor('mt4-replay',(source,el,ctx)=>{
@@ -675,6 +676,7 @@ class MT4JournalPlugin extends Plugin {
   }
   async syncNow(manual = false) {
     if (!this.coordinator) return;
+    if (this.planWrite) await this.planWrite.catch(()=>{});
     try {
       const result = await this.coordinator.sync({ forceRead: manual });
       this.lastError = '';

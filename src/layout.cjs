@@ -94,7 +94,232 @@ function headingClass(text) {
   return '';
 }
 
-function styleReading(el,day) {
+
+// Read the saved numbers verbatim. A plan must keep its original prices even
+// when a new quote arrives or the user opens another trading account.
+const planHeading=/^开仓计划 ([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})$/i;
+const planTitle=/^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) · (.+?) · (多|空) · (开仓前|仅观察)( · 服务器时间估计)?$/;
+function parsePlan(title,lines){
+  const head=planTitle.exec(title.trim());
+  const rows=lines.map(x=>x.trim()).filter(Boolean);
+  if(!head||rows.length<3)return null;
+  const prices=/^入场 (\d+(?:\.\d+)?)　止损 (\d+(?:\.\d+)?)　止盈 (\d+(?:\.\d+)?)　(?:(\d+(?:\.\d+)?) 手|预算不足最小手数)$/.exec(rows[0]);
+  const account=/^净值 (\S+) (\S+)　原有多 (\S+) \/ 空 (\S+) 手　(未设预算|预算 \S+%)$/.exec(rows[1]);
+  const contract=/^每手价格变动 1 的盈亏 (\S+)　点差 (\S+)　每手另计成本 (\S+)　最小 (\S+) \/ 步长 (\S+)$/.exec(rows[2]);
+  if(!prices||!account||!contract||!prices.slice(1).filter(Boolean).every(n=>Number.isFinite(+n)&&+n>0))return null;
+  const [,stamp,symbol,side,kind,approx]=head;
+  const [,entry,sl,tp,lots]=prices;
+  const [,equity,currency,long,short,budget]=account;
+  const [,unit,spread,cost,min,step]=contract;
+  const data={stamp,symbol,side,kind,approx:!!approx,entry,sl,tp,lots,currency,notes:[],details:[
+    ['账户净值',equity+' '+currency],['风险预算',budget.replace(/^预算 /,'')],['原有仓位','多 '+long+' / 空 '+short+' 手'],
+    ['每手价格变动 1 的盈亏',unit+' '+currency],['点差',spread],['每手另计成本',cost+' '+currency],['最小手数 / 步长',min+' / '+step]
+  ]};
+  let index=3;
+  if(lots){
+    const risk=/^预计亏 (\S+)（(\S+%)）　预计赚 (\S+)　盈亏比 (\S+)　保本胜率 (\S+%)$/.exec(rows[index++]);
+    if(!risk)return null;
+    const [,loss,fraction,win,ratio,breakEven]=risk;
+    Object.assign(data,{loss,fraction,win,ratio,breakEven});
+  }
+  for(const line of rows.slice(index)){
+    let m;
+    if((m=/^开单后总量 (\S+) 手　净量 (\S+) 手　新单止损情景变化 (.+)$/.exec(line))){
+      data.details.push(['开单后总量 / 净量',m[1]+' / '+m[2]+' 手'],['新单止损情景变化',m[3]]);
+    }else if((m=/^当前已用保证金 (\S+)　可用 (\S+)　按现价试算开仓后可用 (\S+)$/.exec(line))){
+      data.details.push(['已用 / 可用保证金',m[1]+' / '+m[2]],['按现价试算开仓后可用',m[3]]);
+    }else if((m=/^H1 ATR\(14\) (\S+)　止损距离 (.+)$/.exec(line))){
+      data.details.push(['H1 ATR(14)',m[1]],['止损距离',m[2]]);
+    }else if(line.startsWith('强平情景　')){
+      data.liquidation=line.slice(5);
+    }else if(/^(保证金水平|可用保证金) .+　触发净值约 /.test(line)){
+      data.details.push(['强平依据',line]);
+    }else if((m=/^(判断周期|策略|入场依据|失效条件|当时的想法|预先设想的调整条件|自估净赚概率（%）|预计持有（分钟）|事件与隔夜安排)　(.+)$/.exec(line))){
+      if(m[1]==='判断周期'&&!data.period)data.period=m[2];
+      else data.notes.push([m[1],m[2]]);
+    }else if(/^(?:H1|H4|D1) · 计划时刻行情重绘（仅已完成的行情）$/.test(line)){
+      data.chart=line;
+    }else return null; // Leave hand-edited nonstandard content entirely native.
+  }
+  return data;
+}
+
+// In the saved-records dialog there is no Markdown renderer. Reverse only the
+// escapes introduced by planning.safe, and always insert user text as text.
+function planFromSource(source){
+  const rows=source.split('\n').filter(x=>x.startsWith('> ')&&!x.startsWith('> ![['))
+    .map(x=>x.slice(2).replace(/\\([\\[\]*|_~\x60])/g,'$1').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&amp;/g,'&'));
+  if(!rows[0]?.startsWith('[!note] '))return null;
+  return parsePlan(rows[0].slice(8),rows.slice(1));
+}
+
+function renderPlan(doc,data,{cancelled=false,compact=false,edit,notice,invalid=false,execution}={}){
+  const add=(parent,tag,cls,text)=>{
+    const node=doc.createElement(tag);
+    node.className='mt4-p-'+cls;
+    if(text!=null)node.textContent=text;
+    if(parent)parent.appendChild(node);
+    return node;
+  };
+  const root=add(null,'div','card');
+  const canCopy=!!data.lots&&data.kind==='开仓前'&&!cancelled&&!invalid;
+  const buy=data.side==='多';
+  root.setAttribute('data-side',buy?'buy':'sell');
+  root.setAttribute('data-kind',canCopy?'plan':'record');
+  const header=add(root,'div','top');
+  add(header,'strong','instrument',data.symbol);
+  add(header,'span','direction',buy?'↗ 做多  BUY':'↘ 做空  SELL');
+  if(!canCopy)add(header,'span','record',cancelled?'已放弃':data.kind);
+  if(data.period)add(header,'span','period',data.period);
+  add(header,'span','time',data.stamp+(data.approx?' · 服务器时间估计':''));
+  if(edit){
+    const button=add(header,'button','edit','编辑计划');
+    button.type='button';button.title='修改手数、入场价、止损和止盈';
+    button.addEventListener('mousedown',e=>e.stopPropagation());
+    button.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();edit(root)});
+  }
+  if(notice)add(root,'div',invalid?'notice':'liquidation',notice);
+  if(!data.lots)add(root,'div','notice','预算不足最小手数');
+  const strip=add(root,'div','values');
+  if([data.entry,data.sl,data.tp,data.lots].some(v=>v?.length>7))strip.className+=' mt4-p-long';
+  const fields=[['lots','手数','Lots',data.lots],['entry','入场价','Entry',data.entry],
+    ['sl','止损','SL',data.sl],['tp','止盈','TP',data.tp]];
+  const keys=[];
+  let copySequence=0;
+  for(const [key,label,hint,value] of fields){
+    const cell=add(strip,canCopy?'button':'div','cell');
+    cell.setAttribute('data-field',key);
+    const title=add(cell,'span','name',label);
+    add(title,'span','code',hint);
+    add(cell,'strong','value',value||'—');
+    if(!canCopy)continue;
+    cell.type='button';
+    cell.title='复制'+label+' '+value;
+    cell.setAttribute('aria-label',cell.title);
+    const feedback=add(cell,'span','feedback');
+    feedback.setAttribute('aria-live','polite');
+    keys.push(feedback);
+    cell.addEventListener('mousedown',e=>e.stopPropagation());
+    cell.addEventListener('click',async e=>{
+      e.preventDefault();e.stopPropagation();
+      const seq=++copySequence;
+      for(const el of keys)el.textContent='';
+      const win=doc.defaultView;
+      let message;
+      try{await win.navigator.clipboard.writeText(value);message='已复制'}
+      catch{message='复制失败'}
+      if(seq!==copySequence)return;
+      feedback.textContent=message;
+      win?.setTimeout(()=>{if(seq===copySequence)feedback.textContent=''},1600);
+    });
+  }
+  if(data.lots&&!invalid){
+    const risk=add(root,'div','risk');
+    const metric=(key,label,value)=>{
+      const item=add(risk,'div',key);
+      add(item,'span','caption',label);
+      add(item,'strong','number',value);
+    };
+    metric('loss','止损估亏 · '+data.currency,'−'+data.loss+' ('+data.fraction+')');
+    metric('gain','止盈估赚 · '+data.currency,'+'+data.win);
+    metric('ratio','盈亏比',data.ratio);
+    metric('breakeven','保本胜率',data.breakEven);
+  }
+  if(data.liquidation&&!invalid){
+    const text=data.liquidation;
+    const warning=/先强平|即可能|不足|入场前|接近或重合/.test(text);
+    add(root,'div',warning?'notice':'liquidation','强平情景　'+text);
+  }
+  if(execution&&!invalid&&!cancelled&&data.kind==='开仓前'){
+    const block=add(root,'div','execution');
+    const head=add(block,'div','exec-head');
+    add(head,'strong','exec-title','计划与实际');
+    add(head,'span','exec-result',execution.result);
+    const table=add(add(block,'div','exec-scroll'),'table','exec-table');
+    const header=add(table,'tr','exec-headings');
+    for(const label of ['项目','计划','实际','差值'])add(header,'th','exec-label',label).setAttribute('scope','col');
+    for(const [name,planned,actual,delta] of execution.table){
+      const row=add(table,'tr','exec-row');
+      add(row,'th','exec-name',name).setAttribute('scope','row');
+      add(row,'td','exec-plan',planned);
+      add(row,'td','exec-value',actual);
+      const cell=add(row,'td','exec-delta',delta);
+      if(delta!=='一致'&&delta!=='—')cell.setAttribute('data-changed','true');
+    }
+    add(block,'div','caption',execution.notes+(execution.changesSL?' 记录到止损调整 '+execution.changesSL+' 次。':''));
+  }
+  if(data.notes.length){
+    const block=add(root,'div','notes');
+    for(const [name,body] of data.notes){
+      const row=add(block,'div','note');
+      const label=name==='预先设想的调整条件'?'调整条件':name;
+      add(row,'span','key',label).title=name;
+      add(row,'div','body',body);
+    }
+  }
+  const details=add(root,'details','details');
+  const toggle=add(details,'summary','toggle','账户、仓位与测算依据');
+  toggle.addEventListener('mousedown',e=>e.stopPropagation());
+  toggle.addEventListener('click',e=>e.stopPropagation());
+  const spec=add(details,'div','spec');
+  for(const [label,text] of data.details){
+    const item=add(spec,'div','pair');
+    if(text.length>32)item.setAttribute('data-wide','');
+    add(item,'span','caption',label);
+    add(item,'span','datum',text);
+  }
+  if(data.chart&&!compact)add(root,'div','chart',data.chart);
+  return root;
+}
+
+// Keep the native callout, its source-edit button and the actual image embed.
+// Replace only the recognized text run. Extra markup is left to Obsidian.
+function stylePlan(box,planOptions){
+  if(box.querySelector('.mt4-p-card'))return;
+  const title=box.querySelector('.callout-title-inner')?.textContent?.trim();
+  if(!title||!planTitle.test(title))return;
+  const content=box.querySelector('.callout-content');
+  const p=content?.querySelector('p');
+  if(!p)return;
+  const lines=[''],nodes=[];
+  for(const node of p.childNodes){
+    if(node.nodeName==='BR')lines.push('');
+    else if(node.nodeType===3)lines[lines.length-1]+=node.textContent;
+    else if(node.matches?.('img,.image-embed,.internal-embed')||node.querySelector?.('img,.image-embed'))break;
+    else return;
+    nodes.push(node);
+  }
+  const data=parsePlan(title,lines);
+  if(!data)return;
+  const options=planOptions?.(data);
+  const card=renderPlan(box.ownerDocument,data,options);
+  p.before(card);
+  for(const node of nodes)node.remove();
+  if(!p.childNodes.length)p.remove();
+  box.classList.add('mt4-p-callout');
+}
+
+function styleReading(el,day,planOptions) {
+  for(const h of el.querySelectorAll('h3')){
+    const title=h.getAttribute('data-heading')||h.textContent.trim();
+    if(!planHeading.test(title.trim()))continue;
+    h.classList.add('mt4-p-heading');
+    h.setAttribute('aria-label','开仓计划');
+    // Preserve heading text for internal links and hide only the machine ID
+    // from screen readers as well as the visual presentation.
+    for(const child of [...h.childNodes]){
+      if(child.nodeType!==3||!planHeading.test(child.textContent.trim()))continue;
+      const hidden=h.ownerDocument.createElement('span');
+      hidden.setAttribute('aria-hidden','true');
+      child.replaceWith(hidden);
+      hidden.appendChild(child);
+    }
+  }
+  const selector='.callout[data-callout="note"]';
+  const outer=el.closest?.(selector);
+  if(outer)stylePlan(outer,planOptions);
+  for(const box of el.querySelectorAll(selector))stylePlan(box,planOptions);
+
   for (const h of el.querySelectorAll('h2')) {
     const cls=headingClass(h.getAttribute('data-heading') || h.textContent.trim());
     if (cls) h.classList.add(cls);
@@ -111,4 +336,4 @@ function styleReading(el,day) {
     if (facts) p.replaceChildren(renderFacts(p.ownerDocument,facts,day));
   }
 }
-module.exports={parseFacts,renderFacts,headingClass,styleReading};
+module.exports={planHeading,planTitle,parsePlan,planFromSource,renderPlan,stylePlan,parseFacts,renderFacts,headingClass,styleReading};

@@ -67,10 +67,11 @@ function group(parent,title,open=false){
 function metric(root,name,value,foot=''){
   const cell=ui(root,'div',null,'tj-metric');small(cell,name);ui(cell,'strong',value);if(foot)small(cell,foot);return cell;
 }
-function table(parent,head,rows){
+function table(parent,head,rows,selected=null){
   const el=ui(ui(parent,'div',null,'tj-scroll'),'table');
   for(const list of [head,...rows]){
     const tr=ui(el,'tr');
+    if(list===selected)tr.setAttribute('data-selected','true');
     for(const text of list)ui(tr,list===head?'th':'td',text);
   }
 }
@@ -219,6 +220,163 @@ function fundingView(root,a,ledger){
   small(box,'余额流水还可能包含经纪商调账，请与 MT4 对账单核对。');
 }
 
+// Resolve the source account even when another account is selected in the desk.
+// Duplicate timestamps are ambiguous; in that case use the ID-bound list instead.
+const planFields=[['lots','手数'],['entry','入场价'],['sl','止损价'],['tp','止盈价']];
+function sameValues(a,b){return planFields.every(([k])=>a[k]===b[k])}
+function journalPlanOptions(plugin,path,data){
+  const day=path.slice(-13,-3);
+  const matches=(plugin.settings.planBook||[]).filter(p=>{
+    if(p.day!==day||P.stamp(p.at)!==data.stamp||p.input.symbol!==data.symbol||
+      P.direction(p.input.side)!==data.side||!!p.observe!==(data.kind==='仅观察'))return false;
+    const a=plugin.getAccount(p.source);
+    return a&&a.source.id===p.source&&journalRuntime.dailyPath(plugin.settings,day,a)===path;
+  });
+  if(matches.length!==1)return matches.length?{notice:'同一时间有多份计划，请从「已存记录」编辑。'}:{};
+  const p=matches[0],options={cancelled:p.cancelled};
+  const visible={entry:Number(data.entry),sl:Number(data.sl),tp:Number(data.tp),lots:data.lots?Number(data.lots):null};
+  if(P.editable(p))options.edit=()=>openPlanEditor(plugin,p);
+  if(!sameValues(visible,P.editValues(p))){
+    // A source-mode edit may have changed only the first line of a saved
+    // card. Never display the old risk next to a different order.
+    try{
+      const revised=P.revisePlan(p,visible);
+      const preview=journalLayout.planFromSource(P.original({...p,...revised}));
+      if(!preview)throw Error('无法核对试算。');
+      for(const key of ['loss','fraction','win','ratio','breakEven','liquidation','details'])data[key]=preview[key];
+      options.notice=options.edit?'已按日记中的参数重算，点「编辑计划」保存到已存记录。':'日记参数与存档不同，仅显示试算，未改动历史记录。';
+    }catch(e){
+      options.invalid=true;options.notice='日记参数与存档不同。'+e.message;
+    }
+  }
+  if(!options.notice&&p.tickets.length)options.execution=P.execution(p,plugin.getAccount(p.source));
+  return options;
+}
+function planTarget(plugin,p){
+  const account=plugin.getAccount(p.source);
+  if(!account||account.source.id!==p.source||!P.book(plugin.settings,account).includes(p))
+    throw Error('找不到原账号的计划，请重新打开日记。');
+  if(!P.editable(p))throw Error('计划已关联、已放弃或已验证，保留原始记录。');
+  const path=journalRuntime.dailyPath(plugin.settings,p.day,account);
+  const file=plugin.app.vault.getAbstractFileByPath(path);
+  if(!file||file.extension!=='md')throw Error('找不到原日记，请先核对文件位置。');
+  return file;
+}
+async function openPlanEditor(plugin,p){
+  try{
+    const file=planTarget(plugin,p);
+    const block=P.editBlock(await plugin.app.vault.read(file),p);
+    new PlanEditor(plugin,p,file.path,block).open();
+  }catch(e){new Notice(e.message)}
+}
+async function commitPlanEdit(plugin,p,path,initial,version,values){
+  await plugin.coordinator.running;
+  const vault=plugin.app.vault;
+  const check=()=>{
+    const file=planTarget(plugin,p);
+    if(file.path!==path||p.input!==version)throw Error('计划已变动，请重新打开编辑。');
+    return file;
+  };
+  const file=check(),parts=P.revisePlan(p,values);
+  const old={input:p.input,calc:p.calc,editedAt:p.editedAt,revisions:p.revisions};
+  const revision={at:p.editedAt??p.created,input:p.input,calc:p.calc};
+  const next={...p,...parts,editedAt:Math.floor(Date.now()/1000),revisions:[...(p.revisions||[]),revision]};
+  let written;
+  await vault.process(file,text=>{
+    check();
+    const block=P.editBlock(text,p);
+    if(block.raw!==initial.raw)throw Error('日记中的计划已被修改，请重新打开编辑。');
+    const updated=P.replacePlanNumbers(text,block,next);
+    written=P.editBlock(updated,next);
+    return updated;
+  });
+  try{
+    check();
+    Object.assign(p,parts,{editedAt:next.editedAt,revisions:next.revisions});
+    await plugin.persist();
+  }catch(error){
+    Object.assign(p,old);
+    // Restore only our own numeric change, preserving any other note edits.
+    await vault.process(file,text=>{
+      const block=P.editBlock(text,next);
+      if(block.raw!==written.raw)throw Error('保存失败且日记有新修改，请核对日记与已存记录。');
+      return text.slice(0,block.from)+initial.raw+text.slice(block.from+block.raw.length);
+    });
+    throw error;
+  }
+}
+class PlanEditor extends Modal {
+  constructor(plugin,p,path,initial){
+    super(plugin.app);this.plugin=plugin;this.p=p;this.path=path;this.initial=initial;
+    this.version=p.input;
+  }
+  onOpen(){
+    const root=this.contentEl,{p,plugin,initial}=this,i=p.input;
+    this.modalEl.addClass('tj-edit-modal');this.modalEl.setAttribute('aria-label','编辑开仓计划');
+    root.addClass('tj-desk');root.addClass('tj-edit');
+    heading(root,'编辑开仓计划','pencil-line');
+    small(root,i.symbol+' · 做'+P.direction(i.side)+' · '+P.stamp(p.at)+' · 原净值 '+amount(i.equity)+' '+i.currency);
+    const original=P.editValues(p);
+    if(!sameValues(original,initial.values))
+      ui(root,'div','日记里的参数与已存记录不同。已带入日记中的数值，保存后同步两处。','tj-tip');
+    const form=grid(root,2),fields={};
+    for(const [k,name] of planFields){
+      const el=field(form,name,initial.values[k],'number','必填');
+      if(k==='sl'||k==='tp')el.parentElement.addClass(k==='sl'?'tj-stop':'tj-target');
+      fields[k]=el;
+    }
+    const output=ui(root,'div',null,'tj-results');
+    const message=ui(root,'div',null,'tj-hint');
+    message.setAttribute('aria-live','polite');
+    const previous=p.revisions?.at(-1);
+    if(previous){
+      const groupBox=group(root,'上次保存前的参数');
+      const v=P.editValues(previous);
+      small(groupBox,'手数 '+(v.lots??'—')+' · 入场 '+v.entry+' · 止损 '+v.sl+' · 止盈 '+v.tp);
+    }
+    small(root,'按原净值、合约与费用计算。只更新日记和计划，不修改 MT4 订单。');
+    const bar=ui(root,'div',null,'tj-edit-actions');
+    const cancel=action(bar,'取消',()=>this.close());
+    let saving=false;
+    const save=ui(bar,'button','保存修改','mod-cta');save.type='button';
+    const read=()=>Object.fromEntries(planFields.map(([k])=>[k,readNumber(fields[k])]));
+    const render=()=>{
+      output.empty();message.setText('');save.disabled=true;
+      const values=read();
+      try{
+        const {calc}=P.revisePlan(p,values);
+        metric(output,'止损估亏 · '+i.currency,signed(-calc.risk),'占净值 '+P.pct(calc.fraction));
+        metric(output,'止盈估赚 · '+i.currency,signed(calc.win),'盈亏比 '+P.fmt(calc.ratio)+' 倍');
+        metric(output,'保本胜率',P.pct(calc.breakEven));
+        const warnings=[];
+        if(calc.money!=null&&calc.risk>calc.money+1e-8)warnings.push('超过原风险预算 '+amount(calc.money)+' '+i.currency);
+        if(calc.stop)warnings.push((calc.stop.price!=null?P.stopPrice(calc.stop)+' · ':'')+P.stopLabels[calc.stop.state]);
+        message.setText(warnings.join(' · '));
+        save.disabled=saving||sameValues(values,original)&&sameValues(values,initial.values);
+      }catch(e){message.setText(e.message)}
+    };
+    for(const el of Object.values(fields))el.addEventListener('input',render);
+    save.addEventListener('click',async()=>{
+      if(saving||save.disabled||plugin.planWrite)return;
+      saving=save.disabled=cancel.disabled=true;
+      for(const el of Object.values(fields))el.disabled=true;
+      try{
+        plugin.planWrite=commitPlanEdit(plugin,p,this.path,initial,this.version,read());
+        await plugin.planWrite;
+        this.close();
+        for(const desk of plugin.openDesks||[])if(desk.id===p.source&&desk.tab==='plans')desk.show('plans',true);
+        new Notice('已更新开仓计划和日记。');
+      }catch(e){
+        saving=cancel.disabled=false;
+        for(const el of Object.values(fields))el.disabled=false;
+        render();message.setText(e.message);
+      }finally{plugin.planWrite=null}
+    });
+    render();fields.lots.focus();
+  }
+  onClose(){this.contentEl.empty()}
+}
+
 class DecisionDesk extends Modal {
   constructor(plugin,id,tab){
     super(plugin.app);
@@ -295,6 +453,9 @@ class DecisionDesk extends Modal {
     this.show(this.tab);
   }
   updateToday(){
+    // The plugin calls this after a sync. Recheck the frozen form, without
+    // replacing the user's prices or rebuilding the editable controls.
+    if(this.tab==='form'&&this.plugin.getAccount(this.id))this.sessions.get(this.id)?.recheck?.();
     const {available,day}=todayEntry(this.plugin,this.id);
     const state=String(day)+':'+available;
     if(this.todayState===state)return;
@@ -317,6 +478,154 @@ class DecisionDesk extends Modal {
     this.sessions.get(this.id).render(tab,this.body,force);
     this.body.scrollTop=0;
   }
+}
+
+const urgentStop=state=>['outFirst','immediate','insufficient','prior','near'].includes(state);
+function compareStops(root,i,lots,s,q,flags,applyLots){
+  const samples=[i.min,lots/2,lots,lots*2].map(n=>num(i.min+Math.max(0,Math.round((n-i.min)/i.step))*i.step));
+  const hasSL=i.sl>0,buy=i.side==='buy';
+  const el=ui(ui(root,'div',null,'tj-scroll'),'table');
+  const head=ui(el,'tr');
+  const cols=['新增手数','预计强平价 · '+(buy?'Bid':'Ask'),...(hasSL?['触发顺序','止损估亏 · '+i.currency]:['涨 1 时净值变化 · '+i.currency])];
+  for(const label of cols)ui(head,'th',label).setAttribute('scope','col');
+  let missing=false;
+  for(const n of [...new Set(samples)].sort((a,b)=>a-b)){
+    const current=Math.abs(n-lots)<1e-8;
+    // A manual margin cannot be reused for another volume.
+    const row=current?s:P.stopScenario({...i,postMargin:null},n,q,flags);
+    if(row.state==='invalid')continue;
+    const tr=ui(el,'tr');
+    if(current)tr.setAttribute('data-selected','true');
+    if(urgentStop(row.state))tr.setAttribute('data-alert','true');
+    const size=ui(tr,'td',current?n:null);
+    if(current)ui(size,'span','本次','tj-stop-current');
+    else{
+      const use=action(size,'试算 '+n+' 手',()=>applyLots(n));
+      use.setAttribute('aria-label','按 '+n+' 手重新试算'+(i.mode==='budget'?'，改用手数算风险':''));
+      icon(use,'arrow-up-left');
+      tr.setAttribute('data-pick','true');
+      tr.addEventListener('click',e=>{
+        if(!use.contains(e.target))use.click();
+      });
+    }
+    if(row.price==null){
+      const tag=({margin:'缺少保证金数据',rule:'待填强平规则',insufficient:'保证金不足',flat:'净仓为零',nonstandard:'无法核实保证金'})[row.state];
+      ui(tr,'td',tag||P.stopLabels[row.state],'tj-stop-result').setAttribute('colspan','2');
+      if(row.state==='margin')missing=true;
+    }else{
+      ui(tr,'td',(row.slope>0?'↓ ':'↑ ')+P.fmt(row.price,row.digits),'tj-stop-result');
+      const order=({stopFirst:'止损先到',outFirst:'可能先强平',near:'两者接近',opposite:'方向相反'})[row.state];
+      ui(tr,'td',hasSL?order||P.stopLabels[row.state]:signed(row.slope));
+    }
+    if(hasSL){
+      const loss=n*(Math.abs(i.entry-i.sl)*i.value+i.fee);
+      const risk=ui(tr,'td',signed(-loss));
+      ui(risk,'span',P.pct(loss/i.equity),'tj-stop-percent');
+    }
+  }
+  if(i.mode==='budget')small(root,'点选其他手数会切换到「手数算风险」，保留原预算作对照。');
+  if(missing)small(root,'缺少保证金数据时，选中该手数后可单独补填。');
+}
+
+// Keep the trigger and ordering visible. Details and comparison share one disclosure area.
+function stopPanel(root,q,onChange,slField,applyLots){
+  const panel=ui(root,'section',null,'tj-liquidation');
+  panel.setAttribute('aria-label','预计强平');
+  const line=ui(panel,'div',null,'tj-liquidation-line');
+  const quote=ui(line,'div',null,'tj-stop-quote');
+  const title=ui(quote,'div',null,'tj-liquidation-title');
+  icon(title,'shield-alert');
+  ui(title,'span','预计强平');
+  const direction=ui(title,'span'),price=ui(quote,'strong'),source=small(quote,'');
+  const verdict=ui(line,'div',null,'tj-stop-verdict');
+  const status=ui(verdict,'strong'),hint=small(verdict,'');
+  status.setAttribute('aria-live','polite');
+  const fill=action(verdict,'填止损价比较',()=>slField.focus());
+  icon(fill,'arrow-up-right');
+  const controls=ui(line,'div',null,'tj-stop-controls');
+  const compare=ui(panel,'div',null,'tj-stop-more'),basis=ui(panel,'div',null,'tj-stop-more');
+  const panes=[[compare,'手数对比','compare'],[basis,'计算依据','basis']].map(([box,label,key])=>{
+    box.id=root.parentElement.id+'-stop-'+key;
+    const btn=action(controls,label,()=>expand(box.hidden?box:null));
+    btn.setAttribute('aria-controls',box.id);
+    icon(btn,'chevron-down');
+    return {box,btn};
+  });
+  function expand(active){
+    for(const {box,btn} of panes){
+      box.hidden=box!==active;
+      btn.setAttribute('aria-expanded',String(!box.hidden));
+    }
+  }
+  expand(null);
+  const inputs=grid(basis,q?2:3);
+  const mode=q?null:field(inputs,'强平方式','',[['','选择方式'],['0','保证金水平 %'],['1','可用保证金金额']]);
+  const level=q?null:field(inputs,'强平线',null,'number','按经纪商规则');
+  const margin=field(inputs,'开仓后总占用保证金',null,'number','含已有持仓');
+  for(const el of [mode,level,margin])el?.addEventListener('input',onChange);
+  const facts=ui(basis,'div',null,'tj-stop-facts'),notes=ui(basis,'div');
+  small(basis,'仅估算首次触发。假设止损未执行，持仓、保证金、每跳价值和点差不变，已预扣所填费用。跳空、滑点或保证金变化会影响结果。');
+  if(!q)small(basis,'手动试算使用计划入场时的净值。更改手数或方向后需重新填写总保证金。');
+  let marginKey,visible,wasMissing=false,tableKey;
+  return {
+    reset(i){
+      visible=false;
+      const key=JSON.stringify([i.symbol,i.side,i.entry,i.long,i.short,i.equity,i.mode,i.mode==='budget'?[i.budget,i.sl,i.fee,i.value,i.min,i.step,i.max]:i.lots]);
+      if(marginKey!==key){margin.value='';marginKey=key}
+    },
+    finish(){panel.hidden=!visible},
+    show(i,lots,flags){
+      if(!q){
+        i.stopMode=mode.value===''?null:Number(mode.value);
+        i.stopOut=readNumber(level);
+        level.placeholder=i.stopMode===0?'填百分数，如 30':i.stopMode===1?'金额 / '+i.currency:'按经纪商规则';
+      }
+      i.postMargin=readNumber(margin);
+      const s=P.stopScenario(i,lots,q,flags);
+      if(s.state==='invalid')return;
+      visible=true;
+      const missing=s.state==='margin'||s.state==='rule';
+      const blocked=['stale','others','prior','nonstandard'].includes(s.state);
+      panel.setAttribute('data-alert',String(urgentStop(s.state)));
+      panel.setAttribute('data-state',s.state);
+      direction.setText(s.price==null?'':s.basis+(s.slope>0?' 跌至':' 涨至'));
+      price.setText(s.price==null?'':P.fmt(s.price,s.digits));
+      source.setText(s.margin==null?'':!s.automatic?'手填保证金':s.adjusted?'计划价不同，沿用快照保证金':'');
+      fill.hidden=s.state!=='price';
+      status.setText(fill.hidden?P.stopLabels[s.state]:'触发顺序');
+      const tips={
+        near:'可能在同一跳触发',opposite:'止损与强平方向相反',flat:'点差或费用变化仍有影响',
+        others:'需要合并全部持仓估算',nonstandard:'请核对可用保证金算法'
+      };
+      hint.setText(['stopFirst','outFirst'].includes(s.state)?'与止损价相差 '+P.fmt(Math.abs(s.gap),s.digits):tips[s.state]||'');
+      facts.empty();notes.empty();
+      controls.hidden=blocked;
+      if(blocked){compare.empty();tableKey=null;expand(null);wasMissing=false;return s}
+      inputs.hidden=!!q&&!missing&&s.automatic!==false&&margin.value==='';
+      if(missing&&!wasMissing)expand(basis);
+      wasMissing=missing;
+      if(s.margin!=null){
+        const item=(label,value)=>{const cell=ui(facts,'div');small(cell,label);ui(cell,'b',value)};
+        const money=n=>amount(n)+' '+i.currency;
+        item('强平线',P.stopRule(s,i.currency));
+        item('开仓后总保证金',money(s.margin));
+        item('触发净值',money(s.trigger));
+        item('开仓后仓位',s.netLots?signs(s.netLots)+' 手':'净仓为零');
+        item('价格涨 1 时净值变化',signed(s.slope)+' '+i.currency);
+        if(s.state==='stopFirst')item('止损时预计净值',money(s.atStop));
+        if(s.automatic)small(notes,'保证金取自 MT4 快照 · '+P.stamp(q.tick).slice(11));
+        if(s.mode===1)small(notes,'金额模式按净值减去占用保证金估算可用保证金，浮盈浮亏全额计入。');
+      }
+      // Background sync and typing notes should not interrupt a keyboard selection.
+      const key=JSON.stringify([marginKey,lots,i.sl,i.spread,i.min,i.step,i.max,i.value,i.fee,i.postMargin,i.stopMode,i.stopOut]);
+      if(key!==tableKey){
+        compare.empty();
+        compareStops(compare,i,lots,s,q,flags,applyLots);
+        tableKey=key;
+      }
+      return s;
+    }
+  };
 }
 
 // Each account owns its in-memory form and blind exercise. Even after switching
@@ -416,6 +725,13 @@ class DeskPages {
     const cards=ui(output,'div',null,'tj-results'),message=ui(output,'div',null,'tj-hint');
     message.setAttribute('aria-live','polite');
     const alerts=ui(root,'div');
+    const liquidation=stopPanel(root,current?q:null,()=>render(),fields.sl,n=>{
+      if(saving)return;
+      fields.mode.value='lots';
+      fields.lots.value=String(n);
+      render();
+      fields.lots.focus({preventScroll:true});
+    });
     let observedSymbol,reference;
     const spec=group(root,'账户、持仓与合约');
     spec.addClass('tj-contract');
@@ -505,6 +821,7 @@ class DeskPages {
       this.draft=Object.fromEntries(Object.entries(fields).map(([k,el])=>[k,el.value]));
       Object.assign(this.draft,{capture:checkbox.checked,entryEdited});
       for(const [k,el] of Object.entries(fields))i[k]=el.type==='number'?readNumber(el):el.value.trim();
+      liquidation.reset(i);
       const byBudget=i.mode==='budget';
       lotsSlot.hidden=byBudget;budgetSlot.hidden=!byBudget;
       choices.forEach((b,k)=>b.setAttribute('aria-pressed',String(i.side===(k?'sell':'buy'))));
@@ -524,25 +841,35 @@ class DeskPages {
       };
       if(!byBudget)checkLots(i.lots);
       const showCards=c=>{
-        cards.empty();
-        metric(cards,'止损估亏 · '+i.currency,c?signed(-c.risk):'—',c?'占净值 '+P.pct(c.fraction):'占净值 —');
-        metric(cards,'止盈估赚',c&&c.win!=null?signed(c.win):'—',c&&c.ratio!=null?'盈亏比 '+P.fmt(c.ratio)+' 倍':'盈亏比 —');
-        metric(cards,'本次手数',c?num(c.lots)+' 手':'—',c&&c.breakEven!=null?'保本胜率 '+P.pct(c.breakEven):'保本胜率 —');
+        metric(cards,'止损估亏 · '+i.currency,signed(-c.risk),'占净值 '+P.pct(c.fraction));
+        if(c.win!=null)metric(cards,'止盈估赚',signed(c.win),'盈亏比 '+P.fmt(c.ratio)+' 倍');
+        metric(cards,'本次手数',num(c.lots)+' 手',c.breakEven==null?'':'保本胜率 '+P.pct(c.breakEven));
       };
-      showCards(null);
       const fresh=current&&recentQuote(this.plugin,this.account),nowHeld=current&&P.holdings(this.account,base);
-      const holdingsChanged=current&&fresh&&(fresh.symbol!==base||nowHeld.long!==held.long||nowHeld.short!==held.short);
+      const holdingsChanged=current&&fresh&&(fresh.symbol!==base||nowHeld.long!==held.long||nowHeld.short!==held.short||nowHeld.others!==held.others);
+      const stopFlags={others:current&&held.others,stale:current&&(!fresh||holdingsChanged||q.stopMode!==fresh.stopMode||q.stopOut!==fresh.stopOut)};
       const quoteChanged=current&&fresh&&(fresh.bid!==q.bid||fresh.ask!==q.ask||fresh.equity!==q.equity);
       stale.hidden=!current||!!fresh&&!holdingsChanged&&!quoteChanged;
       stale.setText(stale.hidden?'':holdingsChanged?'持仓或品种已变化，请先刷新。':!fresh?'快照已过期，请核对报价。':'报价已变化，保留原试算。');
       try{
-        if(current){i.tickSize=q.tickSize;i.minDistance=q.minDistance;i.quoteAt=q.tick}
+        if(current){
+          i.tickSize=q.tickSize;i.minDistance=q.minDistance;i.quoteAt=q.tick;
+          i.marketEntry=i.side==='buy'?q.ask:q.bid;
+        }
+        if(!byBudget&&i.sl==null)liquidation.show(i,i.lots,stopFlags);
         if(!Number.isInteger(i.validFor)||i.validFor<1||i.validFor>10080)throw Error('入场有效期需为 1 至 10080 分钟。');
         if(i.hold!=null&&(!Number.isInteger(i.hold)||i.hold<=0))throw Error('预计持有时间请填正整数分钟。');
         if(i.belief!=null&&!(i.belief>=0&&i.belief<=100))throw Error('自估概率应在 0 到 100 之间。');
         if([i.atr,i.used,i.free,i.max].some(Number.isNaN)||i.used<0||i.atr<0)throw Error('请检查保证金和波幅。');
         const missing=Object.entries({entry:'入场价',sl:'止损价',...(byBudget?{budget:'预算比例'}:{lots:'手数'})}).filter(([key])=>i[key]==null).map(([,v])=>v);
-        if(missing.length){message.setText('请填写'+missing.join('、')+'。');return}
+        if(missing.length){
+          if(!byBudget&&i.sl==null&&P.validLots(i,i.lots)&&i.value>0&&Number.isFinite(i.value*i.lots)){
+            const unit=ui(cards,'div',null,'tj-exposure');
+            small(unit,'本单价格每变动 1');
+            ui(unit,'strong','±'+amount(i.value*i.lots)+' '+i.currency);
+          }
+          message.setText(missing.length===1&&i.sl==null?'填止损价，查看预计亏损和净值占比。':'请填写'+missing.join('、')+'。');return;
+        }
         if(remaining.some(k=>k!=='serverStamp')){
           message.setText('展开下方「账户、持仓与合约」补全参数。');return;
         }
@@ -554,6 +881,7 @@ class DeskPages {
         }
         if(byBudget)checkLots(c.lots);
         showCards(c);impact.hidden=false;
+        c.stop=liquidation.show(i,c.lots,stopFlags);
         if(i.tp==null)message.setText('填写止盈价后可保存。');
         else if(remaining.length)message.setText('请在账户信息中补全 MT4 服务器时间。');
         else if(!holdingsChanged)latest={input:i,calc:c};
@@ -566,14 +894,14 @@ class DeskPages {
         table(detail,['本品种','开单前','开单后'],[['多空合计',num(before)+' 手',c.gross+' 手'],['净仓位',before?signs(c.old):'空仓',signs(c.after)],['价格涨 1',P.fmt(c.old*i.value),P.fmt(c.sensitivity)],['名义总杠杆（估）',P.fmt(before*i.entry*i.value/i.equity)+' ×',P.fmt(c.leverage)+' ×']]);
         const quote=fresh&&fresh.symbol===q.symbol&&Math.abs(i.entry-(i.side==='buy'?fresh.ask:fresh.bid))<1e-8&&Math.abs(fresh.equity-i.equity)<1e-8&&Math.abs(fresh.used-i.used)<1e-8;
         i.afterFree=quote?fresh.margin.find(r=>Math.abs(r[0]-c.lots)<1e-8)?.[i.side==='buy'?1:2]??null:null;
-        if(i.afterFree==='insufficient')ui(alerts,'div','MT4 提示可用保证金不足。','tj-warn');
+        if(i.afterFree==='insufficient'&&c.stop?.state!=='insufficient')ui(alerts,'div','MT4 提示可用保证金不足。','tj-warn');
         small(detail,'已用保证金 '+P.fmt(i.used)+'　可用 '+P.fmt(i.free)+'　开单后可用 '+(Number.isFinite(i.afterFree)?P.fmt(i.afterFree)+'（现价试算）':'未取得')+(c.atrRatio?'　止损距离 '+P.fmt(c.atrRatio)+' ATR':''));
         const level=i.used>0?P.pct(i.equity/i.used):'—';
         small(detail,'保证金水平 '+level+'。假设持仓不平、点差不变，含新单入场点差与预留成本。');
         table(detail,['价格变动','合计变化','占净值'],c.stress.map(r=>[r.delta,P.fmt(r.change),P.pct(r.fraction)]));
         small(detail,'保本胜率只考虑止盈和止损。其他品种不计，滑点可能使实际损失更大。');
       }catch(e){latest=null;message.setText(e.message)}
-      finally{watch.disabled=saving||!latest;submit.disabled=saving||!latest?.calc.lots}
+      finally{liquidation.finish();watch.disabled=saving||!latest;submit.disabled=saving||!latest?.calc.lots}
     };
     fields.entry.addEventListener('change',()=>{entryEdited=true;render()});
     for(const [key,el] of Object.entries(fields))el.addEventListener('input',()=>{
@@ -597,14 +925,26 @@ class DeskPages {
       this.filter=filter.value;
       entries.empty();
       for(const p of plans.filter(p=>filter.value==='all'||status(p)===filter.value)){
-        const i=p.input,c=p.calc,o=P.outcome(p,a);
+        const i=p.input,c=p.calc,o=P.outcome(p,a),execution=P.execution(p,a);
         const d=group(entries,P.stamp(p.at)+' · '+i.symbol+' '+P.direction(i.side)+' '+c.lots+' 手 · '+status(p)+(o?.closed?' · '+P.fmt(o.r)+'R':''),plans.length===1||p===plans[0]);
-        small(d,'计划入场 '+i.entry+'　止损 '+i.sl+'　止盈 '+i.tp+'　风险 '+P.fmt(c.risk)+' '+i.currency+'　有效 '+i.validFor+' 分钟');
-        ui(d,'p',i.why||'没有填写入场依据');small(d,'当时的想法　'+(i.mind||'未填')+'　失效条件　'+(i.invalid||'未填'));
-        if(i.adjust)small(d,'原定调整条件　'+i.adjust);
+        const card=journalLayout.planFromSource(P.original(p));
+        if(card){
+          card.details.push(['入场有效期',i.validFor+' 分钟']);
+          d.appendChild(journalLayout.renderPlan(d.ownerDocument,card,{cancelled:p.cancelled,compact:true,execution,edit:P.editable(p)?()=>openPlanEditor(this.plugin,p):null}));
+        }else{
+          small(d,'计划入场 '+i.entry+'　止损 '+i.sl+'　止盈 '+i.tp+'　风险 '+P.fmt(c.risk)+' '+i.currency+'　有效 '+i.validFor+' 分钟');
+          ui(d,'p',i.why||'没有填写入场依据');small(d,'当时的想法　'+(i.mind||'未填')+'　失效条件　'+(i.invalid||'未填'));
+          if(i.adjust)small(d,'原定调整条件　'+i.adjust);
+        }
         if(o){
-          table(d,['对照','开单前','实际'],[['入场',i.entry,num(o.entry)],['手数',c.lots,o.lots],['退出',i.sl+' / '+i.tp,o.closed?num(o.exit):'未全部平仓'],['净盈亏','−'+P.fmt(c.risk)+' / +'+P.fmt(c.win),o.closed?P.fmt(o.total)+' · '+P.fmt(o.r)+'R':'—']]);
-          small(d,(p.matched==='auto'?'自动关联 · 请核对':'手动关联')+' · 记录到 '+o.adjustments+' 次止损止盈变化。');
+          if(!card&&execution){
+            heading(d,'计划与实际','list-checks');
+            table(d,['项目','计划','实际','差值'],execution.table);
+            small(d,execution.result+' · '+execution.notes);
+          }
+          small(d,(p.matched==='auto'?'自动关联 · 请核对':'手动关联')+(o.closed?' · 退出均价 '+num(o.exit):'')+' · 止损止盈调整 '+o.adjustments+' 次');
+        }else if(p.tickets.length){
+          small(d,'关联订单不完整或不匹配，请核对后再比较。');
         }
         const actions=ui(d,'div',null,'tj-actions');
         action(actions,'查看日记',async()=>{
@@ -730,6 +1070,22 @@ class DeskPages {
         drawCurve(panel,'累计 R · 同一计划的拆单合并',rCurve,'R',ordered.map(x=>({day:x.p.tickets.map(t=>a.records[t].closeDay).sort().at(-1)})));
         const meanR=P.sum(plans.map(x=>x.o.r))/plans.length;
         small(panel,'计划胜率 '+P.pct(plans.filter(x=>x.o.total>0).length/plans.length)+'　平均 '+P.fmt(meanR)+'R · 初始风险始终按开单前保存的金额。');
+        const compared=plans.map(({p,o})=>({x:P.execution(p,a),o})).filter(r=>r.x);
+        if(compared.length){
+          const count=compared.length;
+          const rows=compared.filter(r=>r.x.stopKnown);
+          const equal=compared.filter(r=>r.x.lotDelta===0).length;
+          const box=group(panel,'计划与实际 · 手数一致率 '+P.pct(equal/count));
+          const distribution=(label,list)=>[label,list.length,list.length?P.fmt(P.sum(list.map(r=>r.o.total))):'—'];
+          table(box,['执行情况','计划数','净盈亏 · '+currency],[
+            distribution('手数一致',compared.filter(r=>r.x.lotDelta===0)),
+            distribution('手数增加',compared.filter(r=>r.x.lotDelta>0)),
+            distribution('手数减少',compared.filter(r=>r.x.lotDelta<0))
+          ]);
+          small(box,'按已关联、全部平仓的计划合并手数。'+equal+' / '+count+' 份手数一致。');
+          if(rows.length)small(box,'有持仓记录的 '+rows.length+' 份中，'+rows.filter(r=>r.x.changesSL).length+' 份记录到止损调整，共 '+P.sum(rows.map(r=>r.x.changesSL))+' 次。');
+          if(rows.length<count)small(box,(count-rows.length)+' 份缺少持仓时的止损记录，未纳入调整统计。');
+        }
         const groups=(key,label)=>{
           const map=new Map();
           for(const pair of plans){const k=key(pair);if(k==null)continue;if(!map.has(k))map.set(k,[]);map.get(k).push(pair)}
