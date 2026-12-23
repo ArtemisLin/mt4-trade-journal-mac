@@ -6,6 +6,14 @@ Keep one Markdown journal per trading day and account. Review individual trades 
 
 [下载 MT4 采集器（.ex4，免编译）](https://github.com/ArtemisLin/mt4-trade-journal-mac/releases/latest/download/MT4JournalBridge.ex4) · [完整安装包](https://github.com/ArtemisLin/mt4-trade-journal-mac/releases/latest/download/MT4-Trade-Journal.zip) · [English installation](#installation) · [反馈](https://github.com/ArtemisLin/mt4-trade-journal-mac/issues/new/choose)
 
+## 0.18.0 · 首次连接与自动诊断
+
+1. **选择终端**　打开 MT4，在向导中点「查找 MT4 终端」。若未找到，从 MT4 的「文件 → 打开数据文件夹」复制本机路径，粘贴后点「检查路径」。查找只检查文件位置。
+2. **安装采集器**　用「去安装」查看放置位置，用「去挂载」查看图表操作。向导会检测所选目录的变化。已有采集目录可以跳过这一步。点「连接」后才会导入该目录的全部账号。记录在库中明文保存，请留意云同步。
+3. **检查连接**　查看每个终端的最近快照、问题和下一步。连接正常时无需下单验证。报价暂缺不影响日记同步。修复后按设定间隔自动检查，也可点「重新检查」。
+
+老用户从工作台「更多 → 连接与诊断」进入。状态栏提示异常时，点击即可查看原因。展开「目录与同步选项」可停止该目录的同步，已保存的日记和账号缓存会保留。
+
 ## 0.17.0 · 从开仓计划到平仓复盘
 
 点击 Obsidian 最左边的**计算器图标**，直接打开「开仓计算」。顶部只有「开仓计算」和「统计与研究」。从计算页底部的「已存记录」对照实际成交，从「更多」进入盲回看练习。焦点在标签上时也能用左右方向键切换。还未识别账号时，先按提示连接 MT4。
@@ -86,13 +94,13 @@ Keep one Markdown journal per trading day and account. Review individual trades 
 
 ### 1. 在 Obsidian 启用
 
-在第三方插件中搜索 [MT4 Trade Journal](https://community.obsidian.md/plugins/metatrader-journal-mac)，安装并启用。若已装好，直接进行第 2 步。首次连接引导可随时从「设置 → MT4 Trade Journal → 连接 MT4」或命令面板重新打开。
+在第三方插件中搜索 [MT4 Trade Journal](https://community.obsidian.md/plugins/metatrader-journal-mac)，安装并启用。若已装好，直接进行第 2 步。首次连接引导可随时从「设置 → MT4 Trade Journal → 连接 MT4 与诊断」或命令面板重新打开。
 
 手动安装时，解压完整 ZIP，把 metatrader-journal-mac 文件夹放进库内的 .obsidian/plugins/，确认 main.js、manifest.json 和 styles.css 在该文件夹内。重启 Obsidian 并启用。Windows 可在资源管理器中显示隐藏的项目，Mac 可按 Command + Shift + . 显示隐藏文件。为保持旧版更新兼容，插件 ID 和仓库名仍保留 mac 后缀。
 
 ### 2. 在 MT4 挂载只读采集器
 
-1. 在引导页点击「下载 MT4JournalBridge.ex4」。若使用完整 ZIP，解压后取 **mt4** 文件夹里的同名文件。保存即可，无需双击或编译。
+1. 在向导的「安装采集器」页点击「下载 MT4JournalBridge.ex4」。若使用完整 ZIP，解压后取 **mt4** 文件夹里的同名文件。保存即可，无需双击或编译。
 2. 在 MT4 点 **File → Open Data Folder**（打开数据文件夹）。把 **MT4JournalBridge.ex4** 复制到这里的 **MQL4/Experts** 文件夹。请使用准备连接的那个 MT4 终端。
 3. 点 **View → Navigator**（导航器），右键 **Expert Advisors → Refresh**（刷新）。将 **MT4JournalBridge** 拖到一张没有其他 EA 的常用图表，点确定。保持这张图表打开。无需开启 AutoTrading、Allow live trading、DLL 或 WebRequest。
 
@@ -116,11 +124,11 @@ Keep one Markdown journal per trading day and account. Review individual trades 
 | Windows | 当前用户 %APPDATA% 下的 MetaQuotes/Terminal 各实例，以及常见 MetaTrader 4 安装目录 | 在 MT4 中点 File → Open Data Folder，在资源管理器地址栏按 Ctrl+L、Ctrl+C，粘贴到引导页。便携版和券商定制版也适用。 |
 | macOS | 当前用户 Library/Application Support 下的常见 MT4 Wine 目录 | 在 Finder 选中实际数据文件夹，按 Option+Command+C 复制 Mac 路径。不要粘贴 Wine 内的盘符路径。 |
 
-可以粘贴 MT4 数据文件夹、MQL4、MQL4/Experts、MQL4/Files 或实际 MT4JournalBridge 目录。请使用本地路径，Windows 不接受 UNC 网络共享或相对路径。若始终显示「等待采集」，先检查图表上的 EA、MT4 登录状态和导出目录中是否出现 mt4-journal- 开头的 JSON 文件。
+可以粘贴 MT4 数据文件夹、MQL4、MQL4/Experts、MQL4/Files 或实际 MT4JournalBridge 目录。请使用本地路径，Windows 不接受 UNC 网络共享或相对路径。若始终显示「等待第一份快照」，先检查图表上的 EA、MT4 登录状态和导出目录中是否出现 mt4-journal- 开头的 JSON 文件。
 
 ## 日常使用
 
-- 两端运行时默认每 2 秒检查一次。点击「检查连接」或侧栏「立即同步」可手动核对。只切换账号时，登录中的账号才有新快照，其他账号保留缓存。切换后确认图表上的采集器仍在运行。
+- 两端运行时默认每 2 秒检查一次。点击「重新检查」或侧栏「立即同步」可手动核对。只切换账号时，登录中的账号才有新快照，其他账号保留缓存。切换后确认图表上的采集器仍在运行。
 - 首次导入默认从第一份快照的服务器日期开始。要补历史，先让 MT4 的 Account History 显示相应日期，设置「首次导入起始日」。采集器默认回看 30 天，受终端已加载的历史范围限制。无需为了测试而下单。
 - 在「交易日志」里按账号和日期找笔记。没有交易活动的日期不自动建档。跨日平仓链接回开仓日的订单。写在订单下的手记区，保留自动区域的隐藏标记。
 - 平仓后，在实时预览或阅读视图查看 H1、H4、D1 回放。行情齐全时会生成复盘图。按每组第一次变更起算，5 分钟内的止盈和止损修改算一组。历史图根据本机行情重绘，无法还原当时的屏幕、缺失的行情或采集间隔内未记录的操作。
@@ -128,7 +136,7 @@ Keep one Markdown journal per trading day and account. Review individual trades 
 
 ## 更新与隐私
 
-0.9.3 至 0.16.1 可以原地升级，保留已有目录、缓存和日记。手动更新时请先备份，退出 Obsidian 后仅替换三个插件文件，保留 data.json。仅 0.9.2 早期试用者要先把插件目录 mt4-trade-journal-mac 更名为 metatrader-journal-mac，若目标目录已存在请勿覆盖。不要同时启用两份。
+0.9.3 至 0.17.0 可以原地升级，保留已有目录、缓存和日记。手动更新时请先备份，退出 Obsidian 后仅替换三个插件文件，保留 data.json。仅 0.9.2 早期试用者要先把插件目录 mt4-trade-journal-mac 更名为 metatrader-journal-mac，若目标目录已存在请勿覆盖。不要同时启用两份。
 
 - 免费，无需插件账号、密码、付费服务或 API。插件和采集器不上传交易数据、不收集遥测、不执行交易。用户主动点击下载或文档链接时，浏览器会访问 GitHub。MT4 自身仍要连接经纪商。
 - 插件访问库外文件的用途是查找明确的 MT4 目录、读取所选目录的 JSON 交易快照与回放文件，以及在回放缺少行情时读取同一终端相应服务器的 .hst 行情。采集器在 MT4 数据目录写入本地文件，不导出订单备注。
@@ -140,7 +148,7 @@ Keep one Markdown journal per trading day and account. Review individual trades 
 1. Use a local test vault without cloud sync and a demo account. Install **MT4 Trade Journal** from the Obsidian community directory on Windows or macOS. Alternatively, extract the [desktop ZIP](https://github.com/ArtemisLin/mt4-trade-journal-mac/releases/latest/download/MT4-Trade-Journal.zip) into a temporary directory and place its metatrader-journal-mac folder under .obsidian/plugins/ in your vault. Restart Obsidian and enable the plugin.
 2. The community installer installs only the Obsidian files. Download [MT4JournalBridge.ex4](https://github.com/ArtemisLin/mt4-trade-journal-mac/releases/latest/download/MT4JournalBridge.ex4) from the connection guide or use the file in the ZIP's mt4 folder. In MT4 select **File → Open Data Folder**. Copy the file into MQL4/Experts. No compilation is needed. Bridge 1.04 still supports fill imports. Attach 1.05 for the account and pricing snapshot. The full offline ZIP includes the matching binary.
 3. Under **View → Navigator**, refresh **Expert Advisors** and attach the bridge to a chart without another EA. Keep the chart open. No live trading permission, DLL imports or WebRequest access are required.
-4. Open **设置 → MT4 Trade Journal → 连接 MT4**. Select **查找 MT4 终端** to list terminals, then **连接** beside the desired directory. Discovery alone does not import orders. For portable installations, paste the absolute local data folder path from File Explorer or Finder.
+4. Open **设置 → MT4 Trade Journal → 连接 MT4 与诊断**. Select **查找 MT4 终端** to list terminals, then **连接** beside the desired directory. Discovery alone does not import orders. For portable installations, paste the absolute local data folder path from File Explorer or Finder.
 
 To verify a download, compare its SHA-256 digest with SHA256SUMS.txt from the same release. If your terminal rejects the prebuilt file, copy the source/MT4JournalBridge.mq4 file from the ZIP into MQL4/Experts, compile it with your terminal's MetaEditor, then refresh and attach the bridge. The plugin never installs or runs external software.
 

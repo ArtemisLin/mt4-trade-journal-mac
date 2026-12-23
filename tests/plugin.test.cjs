@@ -369,3 +369,132 @@ test('the only ribbon button opens calculation directly and keeps the sidebar co
   button.click();assert.equal(setup,true);assert.equal(modals.length,2);
   plugin.testModal.prototype.open=capture;plugin.openView=original;
 });
+
+const setupBridge=require('../src/bridge.cjs');
+test('setup discovers a bare Windows profile without reading trades or requiring output',async()=>{
+  const win=path.win32, root='D:\\Roaming\\MetaQuotes\\Terminal';
+  const files={
+    async readdir(d){assert.equal(d,root);return ['MT5','One','Common'].map(name=>({name,isDirectory:()=>true}));},
+    async lstat(d){if (d===win.join(root,'One','MQL4')) return {isDirectory:()=>true};
+      throw Object.assign(new Error(),{code:'ENOENT'});}
+  };
+  const results=await setupBridge.discover(files,win,'D:\\Home',{APPDATA:'D:\\Roaming'},true);
+  assert.deepEqual(results,[win.join(root,'One','MQL4','Files','MT4JournalBridge')]);
+  assert.equal(await setupBridge.inspect(files,win,results[0]),'install');
+  assert.equal(setupBridge.resolveInput(win,'"D:\\One\\MQL4\\Experts\\MT4JournalBridge.ex4"'),win.join('D:\\One','MQL4','Files','MT4JournalBridge'));
+});
+test('clean install finds a bare terminal, detects source-only, waits for attachment, then needs explicit permission',async t=>{
+  const f=await loadBundle(t,{},true),w=f.plugin.setupModal;
+  const base=path.join(f.scratch,'Terminal A'),experts=path.join(base,'MQL4','Experts');
+  const dir=setupBridge.resolveInput(path,base);
+  assert.equal(w.step,0);
+  assert.equal(w.pages[1].hidden,true);
+  await fs.mkdir(experts,{recursive:true});
+  await w.search(base);
+  assert.equal(w.codes.get(dir),'install');
+  await w.results.all().find(el=>el.textContent==='去安装').click();
+  assert.equal(w.step,1);
+  await fs.writeFile(path.join(experts,'MT4JournalBridge.mq4'),'');
+  await w.checkInstall();
+  assert.equal(w.installState,'compile');
+  await fs.writeFile(path.join(experts,'MT4JournalBridge.ex4'),'');
+  await w.checkInstall();
+  assert.equal(w.installState,'attach');
+  await fs.mkdir(dir,{recursive:true});
+  await fs.writeFile(path.join(dir,'mt4-journal-demo-account.json'),JSON.stringify(snapshot({empty:true})));
+  await w.checkInstall();
+  assert.equal(w.installState,'export');
+  assert.equal(f.plugin.settings.sourceDirs.length,0);
+  assert.equal(Object.keys(f.plugin.coordinator.accounts).length,0);
+  await w.installAction.all().find(el=>el.textContent==='连接').click();
+  assert.equal(w.step,2);
+  assert.equal(w.status.dataset.state,'ready');
+  assert.match(w.rows[0].action.textContent,/无需下单/);
+  assert.equal(f.files.size,0);
+  w.close();
+  f.plugin.openSetup();
+  assert.equal(f.plugin.setupModal.step,2);
+  await f.plugin.setupModal.disconnect(dir);
+  assert.equal(f.plugin.setupModal.step,0);
+  assert.equal(f.plugin.coordinator.sourceHealth.size,0);
+  assert.equal(f.plugin.needsSetup,true);
+});
+test('preflight distinguishes nonexistent, MT5, permission and non-directory cases',async t=>{
+  const f=await loadBundle(t,{},true), dir=setupBridge.resolveInput(path,f.scratch);
+  assert.equal(await setupBridge.inspect(fs,path,dir),'missing');
+  await fs.mkdir(path.join(f.scratch,'MQL5'));
+  assert.equal(await setupBridge.inspect(fs,path,dir),'mt5');
+  for(const code of ['EACCES','EPERM'])
+    assert.equal(await setupBridge.inspect({lstat:async()=>{throw {code};}},path,dir),'denied');
+  assert.equal(await setupBridge.inspect({lstat:async()=>({isDirectory:()=>false})},path,dir),'unreadable');
+  await assert.rejects(f.plugin.setupModal.search('relative'));
+  assert.equal(f.plugin.settings.sourceDirs.length,0);
+});
+test('a selected output recovers from empty, stale, offline, malformed data and directory removal without old online flags',async t=>{
+  const f=await loadBundle(t), p=f.plugin,c=p.coordinator,dir=f.scratch;
+  p.openSetup();
+  const w=p.setupModal,fn=path.join(dir,'mt4-journal-demo-account.json');
+  const diagnosis=()=>setupBridge.diagnose(c,dir);
+  assert.equal(diagnosis().code,'empty');
+  const now=Math.floor(Date.now()/1000);
+  const write=async snap=>{await fs.writeFile(fn,typeof snap==='string'?snap:JSON.stringify(snap));await p.syncNow(false,true);};
+  await write(snapshot({capture:now-100,empty:true}));
+  assert.equal(diagnosis().code,'stale');
+  await write({...snapshot({capture:now-3,empty:true}),connected:false});
+  assert.equal(diagnosis().code,'offline');
+  await write({...snapshot({capture:now-2,empty:true}),planning:null});
+  assert.equal(diagnosis().code,'quote');
+  assert.equal(w.status.dataset.state,'ready');
+  assert.equal((await p.syncNow(false)).readFiles,0);
+  assert.equal(diagnosis().code,'quote');
+  await write('{"complete":');
+  assert.equal(diagnosis().code,'damaged');
+  assert.equal(c.sourceFiles.size,0);
+  assert.equal(w.status.dataset.state,'error');
+  assert.equal(p.needsSetup,true);
+  await fs.writeFile(fn,JSON.stringify(snapshot({capture:now,empty:true})));
+  await w.retry.click();
+  assert.equal(diagnosis().code,'legacy');
+  assert.equal(p.needsSetup,false);
+  await fs.unlink(fn);
+  await p.syncNow();
+  assert.equal(diagnosis().code,'empty');
+  assert.ok(c.accounts['demo-account']);
+  assert.equal(p.needsSetup,true);
+  await fs.rmdir(dir);
+  await p.syncNow();
+  assert.equal(diagnosis().code,'missing');
+  assert.equal(w.status.dataset.state,'error');
+  assert.equal(f.files.size,0);
+});
+test('diagnostics evaluate each terminal separately, prefer latest output and separate quote age from connection',()=>{
+  const c={sourceHealth:new Map(),sourceIssues:new Map(),accounts:{}};
+  function add(dir,id,at,connected){
+    c.accounts[id]={captured_at_utc:at,source:{terminal_id:dir,id},planning:{tick:at-10},server_time:at,records:{}};
+    c.sourceHealth.set(id,{directory:dir,id,at,connected,hasPlanning:true});
+  }
+  const state=(d,time=100)=>setupBridge.diagnose(c,d,time).code;
+  add('A','old',97,true);add('A','new',99,false);add('B','current',100,true);
+  assert.equal(state('A'),'offline');
+  assert.equal(state('B'),'ready');
+  assert.equal(state('B',126),'quote');
+  assert.equal(state('B',146),'stale');
+  assert.equal(state('B',97),'clock');
+  c.accounts.current.captured_at_utc=110;
+  assert.equal(state('B'),'cached');
+  c.sourceIssues.set('C','denied');
+  assert.equal(state('C'),'denied');
+});
+test('wizard rolls back a failed directory save and does not read unconfirmed snapshots',async t=>{
+  const f=await loadBundle(t,{},true),p=f.plugin,w=p.setupModal;
+  const dir=setupBridge.resolveInput(path,f.scratch);
+  await fs.mkdir(dir,{recursive:true});
+  await fs.writeFile(path.join(dir,'mt4-journal-demo-account.json'),JSON.stringify(snapshot()));
+  p.persist=async()=>{throw new Error('read-only vault');};
+  w.since.value='2025-01-01';
+  await assert.rejects(w.connect(dir),/read-only vault/);
+  assert.equal(p.settings.sourceDirs.length,0);
+  assert.equal(p.settings.startDate,'');
+  assert.equal(Object.keys(p.coordinator.accounts).length,0);
+  assert.equal(f.files.size,0);
+});

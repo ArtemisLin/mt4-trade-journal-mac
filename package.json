@@ -1,6 +1,6 @@
 {
   "name": "metatrader-journal-mac",
-  "version": "0.17.0",
+  "version": "0.18.0",
   "private": true,
   "description": "Turn local MetaTrader 4 trades into daily notes with chart replay on Windows and macOS. A separate read-only MT4 companion is required. Chinese interface.",
   "scripts": {

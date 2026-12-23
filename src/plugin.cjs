@@ -27,13 +27,20 @@ function typeLabel(type) {
   return ({ demo: '模拟', live: '实盘', contest: '竞赛', unknown: '待确认' })[type] || '待确认';
 }
 
+function liveAccount(coordinator,account) {
+  for (const row of coordinator.sourceHealth.values()) {
+    if (row.id===account.source.id && row.at===account.captured_at_utc) return true;
+  }
+  return false;
+}
 function accountStatus(account, accounts = []) {
   const newer = accounts.some(other => other.source?.terminal_id === account.source?.terminal_id
     && other.source?.id !== account.source?.id && other.captured_at_utc > account.captured_at_utc);
   if (newer) return '非当前采集／已切换账号';
   const age = Date.now() / 1000 - Number(account.captured_at_utc || 0);
   if (account.connected === false) return '终端已断线';
-  if (!Number.isFinite(age) || age > 45) return '非当前采集／已停止';
+  if (account.connected!==true) return '未收到登录状态';
+  if (!Number.isFinite(age) || age < -2 || age > 45) return '非当前采集／已停止';
   return '正在采集';
 }
 
@@ -73,7 +80,7 @@ class JournalView extends ItemView {
       const type = typeLabel(account.source?.account_type);
       card.createEl('strong', { text: sourceName(account, this.plugin.settings) });
       card.createSpan({ text: type, cls: account.source?.account_type === 'live' ? 'mt4-journal-badge live' : 'mt4-journal-badge' });
-      const connected = [...this.plugin.coordinator.sourceFiles.values()].includes(account.source.id);
+      const connected = liveAccount(this.plugin.coordinator,account);
       const state = connected ? accountStatus(account, accounts) : '已缓存 · 当前未连接';
       card.createEl('p', { text: `${state} · ${account.source?.currency || '币种未知'}` });
       if (state === '正在采集') {
@@ -369,31 +376,141 @@ class TradeListModal extends Modal {
 }
 
 class SetupModal extends Modal {
-  constructor(plugin, done) { super(plugin.app); this.plugin = plugin; this.done = done; }
+  constructor(plugin, done) { super(plugin.app); this.plugin=plugin; this.done=done; }
+  button(parent,text,fn,primary=false) {
+    const btn=parent.createEl('button',{text,cls:primary ? 'mod-cta':''});
+    btn.addEventListener('click', async () => {
+      if (this.busy || btn.disabled) return;
+      btn.disabled=true;
+      this.alert.setText('');
+      try { await fn(); }
+      catch (error) { if (this.active) this.alert.setText(error.message || String(error)); }
+      finally { btn.disabled=false; }
+    });
+    return btn;
+  }
+  hint(parent,text) { return parent.createEl('p',{text,cls:'mt4-journal-muted'}); }
   onOpen() {
-    const plugin = this.plugin, root = this.contentEl;
-    plugin.setupModal = this;
-    this.active = true;
+    const p=this.plugin, root=this.contentEl;
+    p.setupModal=this;
+    this.active=true;
+    this.codes=new Map();
     root.addClass('mt4-setup');
-    const intro = root.createDiv({cls:'mt4-setup-header'});
-    intro.createEl('h2', {text:'连接 MT4'});
-    intro.createSpan({text:desktopName, cls:'mt4-setup-os'});
-    root.createEl('p', {text:'采集器把交易记录保存在这台电脑上，Obsidian 将它们整理成日记。完整包请用 mt4 文件夹中的 1.05。旧版 1.04 可继续同步日记，自动试算需更新。', cls:'mt4-journal-muted'});
-    const step = (num, title) => {
-      const area = root.createDiv({cls:'mt4-setup-step'});
-      const h = area.createEl('h3');
-      h.createSpan({text:num}); h.createSpan({text:title});
-      return area;
-    };
-    const action = (area, text, fn, primary=false) => {
-      const btn = area.createEl('button', {text, cls:primary ? 'mod-cta' : ''});
-      btn.addEventListener('click', async () => {
-        btn.disabled = true;
-        try { await fn(); } catch (err) { new Notice(err.message || String(err)); }
-        finally { btn.disabled = false; }
+    this.modalEl?.addClass('mt4-connection-modal');
+    const head=root.createDiv({cls:'mt4-setup-header'});
+    head.createEl('h2',{text:'连接 MT4'});
+    head.createSpan({text:desktopName,cls:'mt4-setup-os'});
+    const nav=root.createDiv({cls:'mt4-steps'});
+    this.tabs=['选择终端','安装采集器','检查连接'].map((title,i)=>this.button(nav,(i+1)+'  '+title,()=>this.show(i)));
+    this.pages=this.tabs.map(()=>root.createDiv({cls:'mt4-step'}));
+    this.alert=root.createDiv({cls:'mt4-setup-alert',attr:{role:'alert'}});
+    this.buildSearch(this.pages[0]);
+    this.buildInstall(this.pages[1]);
+    this.buildChecks(this.pages[2]);
+    this.renderFolders();
+    this.show(p.settings.sourceDirs.length ? 2:0);
+    // Watch the chosen installation without importing files or changing the user's sync interval.
+    this.probeTimer=window.setInterval(()=>{
+      if (this.active && this.step===1 && this.target) this.updateStatus();
+    },2500);
+  }
+  show(index) {
+    this.step=index;
+    this.alert.setText('');
+    this.pages.forEach((page,i)=>{
+      page.hidden=i!==index;
+      this.tabs[i].dataset.current=String(i===index);
+      this.tabs[i].setAttribute?.('aria-current',i===index?'step':'false');
+    });
+    this.contentEl.scrollTop=0;
+    if (index===2 && this.plugin.settings.sourceDirs.length &&
+        Date.now()-(this.plugin.coordinator.lastSyncAt||0)>5000) {
+      this.status.setText('正在检查连接…');
+      return this.plugin.syncNow(false);
+    }
+    return this.updateStatus();
+  }
+  disclosure(parent) {
+    this.hint(parent,'点「连接」将导入该目录的全部账号和交易记录，明文保存在库中。请留意云同步。');
+  }
+  buildSearch(page) {
+    page.createEl('h3',{text:'先打开要连接的 MT4'});
+    this.hint(page,'查找只检查本机目录和采集器文件，无需账号密码。');
+    const actions=page.createDiv({cls:'mt4-setup-links'});
+    this.button(actions,'查找 MT4 终端',()=>this.search(),true);
+    this.manual=page.createEl('details');
+    this.manual.createEl('summary',{text:'手动粘贴数据文件夹路径'});
+    this.hint(this.manual,'在 MT4 点「文件 → 打开数据文件夹」。'+(isWindows ?
+      '选中资源管理器地址栏，按 Ctrl+C。':'在 Finder 选中该文件夹，按 Option+Command+C 复制 Mac 路径。'));
+    const row=this.manual.createDiv({cls:'mt4-setup-links'});
+    this.input=row.createEl('input',{attr:{type:'text','aria-label':'数据文件夹路径',placeholder:isWindows ? 'D:\\MT4':'/…/MQL4/Files/MT4JournalBridge'}});
+    const check=this.button(row,'检查路径',()=>this.search(this.input.value));
+    this.input.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();check.click();}});
+    this.results=page.createDiv({cls:'mt4-setup-results',attr:{'aria-live':'polite'}});
+    if (!this.plugin.settings.startDate) {
+      this.date=page.createEl('details');
+      this.date.createEl('summary',{text:'补录历史交易（可选）'});
+      const label=this.date.createEl('label',{text:'首次导入起始日',cls:'mt4-setup-date'});
+      this.since=label.createEl('input',{attr:{type:'date','aria-label':'首次导入起始日'}});
+      this.hint(this.date,'留空从首次快照当天开始。补录前请在 MT4 加载账户历史。');
+    }
+    this.disclosure(page);
+  }
+  async search(value) {
+    const token=this.searchToken={};
+    this.found=undefined;
+    this.searchDenied=false;
+    this.results.empty();
+    const manual=value!==undefined;
+    if (!manual) this.results.setText('正在查找…');
+    const dirs=manual ? [journalBridge.resolveInput(path,value,process.env?.APPDATA)] :
+      await journalBridge.discover(fs,path,os.homedir(),process.env,true,error=>{
+        if (token===this.searchToken && journalBridge.fileIssue(error)==='denied') this.searchDenied=true;
       });
-    };
-    const get = step('1','下载 MT4 只读采集器');
+    const codes=new Map();
+    for (const dir of dirs) {
+      if (!this.active || token!==this.searchToken) return;
+      codes.set(dir,await journalBridge.inspect(fs,path,dir));
+    }
+    if (!this.active || token!==this.searchToken) return;
+    this.found=dirs;
+    this.codes=codes;
+    if (!dirs.length) this.manual.open=true;
+    this.renderFolders();
+  }
+  selected(dir) {
+    return this.plugin.settings.sourceDirs.some(d=>journalBridge.localPath(path,d) &&
+      journalBridge.key(path,d)===journalBridge.key(path,dir));
+  }
+  renderFolders() {
+    this.results.empty();
+    if (this.date) this.date.hidden=!!this.plugin.settings.startDate;
+    if (!this.found) return;
+    if (!this.found.length) this.results.setText(this.searchDenied ? '部分位置没有读取权限。请在上方粘贴实际数据文件夹路径。':'常用位置没有发现 MT4。请在上方粘贴实际数据文件夹路径。');
+    for (const dir of this.found) {
+      const box=this.results.createDiv({cls:'mt4-source'});
+      const code=this.codes.get(dir)||'export', info=journalBridge.explain(code);
+      const row=box.createDiv({cls:'mt4-setup-folder'});
+      const linked=this.selected(dir);
+      row.createEl('strong',{text:linked ? '已添加':info.title});
+      if (linked) this.button(row,'检查连接',()=>this.show(2));
+      else if (code==='export') this.button(row,'连接',()=>this.connect(dir),true);
+      else if (['attach','compile','install'].includes(code)) {
+        this.button(row,code==='attach'?'去挂载':'去安装',()=>this.installFor(dir));
+      } else this.hint(box,info.action);
+      box.createEl('code',{text:journalBridge.isExport(path,dir) ? path.dirname(path.dirname(path.dirname(dir))) : dir});
+    }
+  }
+  installFor(dir) {
+    this.target=dir;
+    this.installState='';
+    return this.show(1);
+  }
+  buildInstall(page) {
+    this.installStatus=page.createEl('h3',{attr:{role:'status'}});
+    this.destination=page.createEl('code');
+    this.download=page.createDiv();
+    const get=this.download, plugin=this.plugin;
     const repo = 'https://github.com/ArtemisLin/mt4-trade-journal-mac';
     const release = repo+'/releases/download/'+plugin.manifest.version+'/';
     const link = (parent, text, href, cls='external-link') => parent.createEl('a',{text,cls,attr:{href,target:'_blank',rel:'noopener noreferrer'}});
@@ -401,6 +518,7 @@ class SetupModal extends Modal {
     link(row,'下载 MT4JournalBridge.ex4',release+'MT4JournalBridge.ex4','mt4-setup-download');
     link(row,'安装说明',repo+'#安装');
     get.createEl('p',{cls:'mt4-journal-muted',text:'Windows 和 macOS 通用，免编译。点击后从 GitHub 下载，保存文件即可，无需双击打开。'});
+    link(row,'备用下载',repo+'/releases/latest/download/MT4JournalBridge.ex4');
     const fallback = get.createEl('details');
     fallback.createEl('summary',{text:'下载有困难？完整安装包、源码与校验值'});
     const options = fallback.createDiv({cls:'mt4-setup-links'});
@@ -408,63 +526,102 @@ class SetupModal extends Modal {
     link(options,'采集器源码 .mq4',release+'MT4JournalBridge.mq4');
     link(options,'SHA-256 校验值',release+'SHA256SUMS.txt');
     fallback.createEl('p',{text:'完整包解压后，取 mt4 文件夹里的 .ex4。只在需要自行编译时下载 .mq4，将其放入 MQL4/Experts，用 MetaEditor 打开并点击 Compile。确认 0 errors 后刷新导航器。'});
-    const mt = step('2','把采集器放到一张 MT4 图表上');
-    const ol = mt.createEl('ol');
-    for (const text of [
-      '在 MT4 点 File → Open Data Folder（打开数据文件夹），把下载的 MT4JournalBridge.ex4 复制到 MQL4/Experts。',
-      '点 View → Navigator（导航器），右键 Expert Advisors，选 Refresh（刷新）。',
-      '把 MT4JournalBridge 拖到一张没有其他 EA 的图表上，点确定。保持这张图表打开。'
-    ]) ol.createEl('li',{text});
-    mt.createEl('p',{cls:'mt4-journal-muted',text:'无需开启自动交易、DLL 或 WebRequest。切换账号后请确认采集器仍在运行。'});
-    const connect = step('3','选择本机终端');
-    connect.createEl('p', {text:'查找只列出目录。点“连接”后会导入该目录的全部账号，账号和交易信息会明文保存在库中，请留意云同步。'});
-    if (!plugin.settings.startDate) {
-      const date = connect.createEl('label',{text:'首次导入起始日（可选）',cls:'mt4-setup-date'});
-      this.since = date.createEl('input',{attr:{type:'date','aria-label':'首次导入起始日'}});
-      connect.createEl('p',{cls:'mt4-journal-muted',text:'留空从首次快照当天开始。补录前请在 MT4 加载账户历史，采集器默认回看 30 天。'});
-    }
-    const search = connect.createDiv({cls:'mt4-setup-links'});
-    action(search,'查找 MT4 终端',async () => {
-      this.results.setText('正在查找…');
-      const found = await journalBridge.discover(fs,path,os.homedir(),process.env);
-      if (!this.active) return;
-      this.found = found; this.renderFolders();
-    },true);
-    this.results = connect.createDiv({cls:'mt4-setup-results',attr:{'aria-live':'polite'}});
-    const manual = connect.createEl('details');
-    manual.createEl('summary',{text:'没有找到？粘贴 MT4 数据文件夹路径'});
-    manual.createEl('p',{cls:'mt4-journal-muted',text:isWindows ?
-      '在 MT4 点 File → Open Data Folder，选中资源管理器地址栏，按 Ctrl+C。便携安装也可用。' :
-      '在 Finder 选中 MT4 数据文件夹，按 Option+Command+C。请粘贴 Mac 路径。'});
-    const controls = manual.createDiv({cls:'mt4-setup-links'});
-    const box=controls.createEl('input',{attr:{type:'text','aria-label':'数据文件夹路径',placeholder:isWindows ? 'D:\\MT4' : '/…/MQL4/Files/MT4JournalBridge'}});
-    action(controls,'连接',async () => {
-      await this.connect(journalBridge.resolveInput(path,box.value,process.env?.APPDATA));
-      if (this.active) box.value='';
-    });
-    this.connected=connect.createDiv({cls:'mt4-setup-results'});
-    this.listRow=(area,dir,connected)=>{
-      const item=area.createDiv({cls:'mt4-setup-folder'});
-      item.createEl('code',{text:dir});
-      action(item,connected ? '停止同步' : '连接',()=>connected ? this.disconnect(dir) : this.connect(dir));
-    };
-    this.renderFolders();
-    this.status=root.createDiv({cls:'mt4-setup-status',attr:{role:'status'}});
-    this.updateStatus();
-    const actions=root.createDiv({cls:'mt4-setup-bottom'});
-    action(actions,'检查连接',()=>plugin.syncNow(true));
-    action(actions,'打开交易侧栏',async()=>{ await plugin.openView(); this.close(); },true);
+    const steps=page.createEl('ol');
+    this.copyLine=steps.createEl('li',{text:'在 MT4 点 File → Open Data Folder，把 MT4JournalBridge.ex4 复制到 MQL4/Experts。'});
+    steps.createEl('li',{text:'点 View → Navigator，右键 Expert Advisors，选 Refresh（刷新）。'});
+    steps.createEl('li',{text:'把 MT4JournalBridge 拖到一张没有其他 EA 的图表上，点确定并保持图表打开。'});
+    this.hint(page,'无需开启自动交易、DLL 或 WebRequest。');
+    this.installAction=page.createDiv({cls:'mt4-setup-links'});
   }
-  renderFolders() {
-    this.results.empty(); this.connected.empty();
-    const current=this.plugin.settings.sourceDirs;
-    if (this.found) {
-      const rest=this.found.filter(dir=>!current.some(d=>journalBridge.localPath(path,d) && journalBridge.key(path,d)===journalBridge.key(path,dir)));
-      if (!rest.length) this.results.setText(this.found.length ? '找到的目录均已添加。' : '没有找到采集目录。请检查采集器是否已启动，或手动填写路径。');
-      for (const dir of rest) this.listRow(this.results,dir,false);
+  async checkInstall() {
+    const probe=this.probe={}, dir=this.target;
+    const code=dir ? await journalBridge.inspect(fs,path,dir) : 'pick';
+    if (this.probe!==probe || !this.active || dir!==this.target || this.step!==1 || code===this.installState) return;
+    this.installState=code;
+    const linked=dir && this.selected(dir);
+    const found=code==='export'||code==='attach';
+    this.download.hidden=this.copyLine.hidden=found && !linked;
+    this.installStatus.setText(code==='pick'?'安装只读采集器':code==='export' && linked?'核对采集器与挂载图表':journalBridge.explain(code).title);
+    this.destination.hidden=!dir;
+    this.destination.setText(dir ? path.join(path.dirname(path.dirname(dir)),'Experts'):'');
+    this.installAction.empty();
+    if (code==='export') {
+      if (!linked) this.disclosure(this.installAction);
+      this.button(this.installAction,linked?'检查连接':'连接',()=>linked ? this.show(2):this.connect(dir),true);
+    } else if (dir) {
+      this.hint(this.installAction,journalBridge.explain(code).action);
+      this.button(this.installAction,'重新检查',async()=>{this.installState='';await this.checkInstall();},true);
     }
-    if (current.length) this.connected.createEl('small',{text:'已选目录 · 停止同步会保留已有日记和缓存'});
-    for (const dir of current) this.listRow(this.connected,dir,true);
+    this.button(this.installAction,dir?'更换终端':'选择终端',()=>this.show(0),!dir);
+    if (dir && this.codes.get(dir)!==code) { this.codes.set(dir,code);this.renderFolders(); }
+  }
+  buildChecks(page) {
+    this.status=page.createDiv({cls:'mt4-setup-status',attr:{role:'status'}});
+    this.list=page.createDiv();
+    this.errors=page.createEl('details');
+    this.errors.createEl('summary',{text:'同步错误详情'});
+    this.errorText=this.errors.createEl('code');
+    const bottom=page.createDiv({cls:'mt4-setup-links'});
+    this.retry=this.button(bottom,'重新检查',async()=>{
+      await this.plugin.syncNow(false,true);
+      if (this.active) this.checked.setText(this.intervalText+' · 已手动检查 '+new Date().toLocaleTimeString());
+    },true);
+    this.button(bottom,'添加终端',()=>this.show(0));
+    this.finish=this.button(bottom,'完成',()=>this.close());
+    this.checked=this.hint(page,'');
+  }
+  updateStatus() {
+    if (!this.active || !this.status) return;
+    if (this.step===1) return this.checkInstall().catch(error=>this.alert.setText(error.message));
+    const p=this.plugin,c=p.coordinator,dirs=p.settings.sourceDirs;
+    const checks=dirs.map(dir=>journalBridge.diagnose(c,dir));
+    const active=checks.filter(r=>r.live).length;
+    const errors=[p.lastError,...c.errors].filter(Boolean);
+    const error=!!errors.length || checks.some(r=>!r.live && r.code!=='empty');
+    const single=dirs.length===1 && (!errors.length || c.sourceIssues.has(dirs[0]));
+    const text=!dirs.length ? '还没有选择终端' :
+      p.lastError ? '同步失败，请展开错误详情' :
+      single && !checks[0].live ? checks[0].title :
+      errors.length ? '同步有异常 · '+active+' / '+dirs.length+' 个终端在线' :
+      dirs.length===1 ? checks[0].title : active+' / '+dirs.length+' 个终端在线';
+    this.status.dataset.state=error ? 'error':active===dirs.length && active>0 ? 'ready':'idle';
+    if (this.status.textContent!==text) this.status.setText(text);
+    this.retry.hidden=!dirs.length;
+    const interval=dirs.length ? '每 '+p.settings.pollSeconds+' 秒自动检查':'';
+    if (this.intervalText!==interval) {this.intervalText=interval;this.checked.setText(interval);}
+    this.finish.hidden=!active || error;
+    this.errors.hidden=!errors.length;
+    if (this.errorText.textContent!==errors.join('\n')) this.errorText.setText(errors.join('\n'));
+    if (this.dirKey!==JSON.stringify(dirs)) {
+      this.dirKey=JSON.stringify(dirs);
+      this.list.empty();
+      this.rows=dirs.map((dir,i)=>{
+        const item=this.list.createDiv({cls:'mt4-source'});
+        const label=item.createEl('strong');
+        const action=item.createEl('p');
+        const extra=item.createDiv({cls:'mt4-setup-alert'});
+        const stamp=item.createEl('small',{cls:'mt4-journal-muted'});
+        const details=item.createEl('details');
+        details.createEl('summary',{text:'目录与同步选项'});
+        details.createEl('code',{text:dir});
+        this.hint(details,'停止同步后，已有日记与账号缓存会保留。');
+        this.button(details,'停止同步',()=>this.disconnect(dir));
+        const fix=this.button(item,'检查采集器',()=>this.installFor(dir));
+        return {label,action,extra,stamp,fix};
+      });
+    }
+    checks.forEach((r,i)=>{
+      const row=this.rows[i];
+      row.label.hidden=dirs.length===1 && text===r.title;
+      const label='终端 '+(i+1)+' · '+r.title;
+      if(row.label.textContent!==label) row.label.setText(label);
+      if(row.action.textContent!==r.action) row.action.setText(r.action);
+      const extra=r.issue ? r.issue.title+'。'+r.issue.action:'';
+      if(row.extra.textContent!==extra) row.extra.setText(extra);
+      const stamp=r.at ? sourceName(c.accounts[r.id],p.settings)+' · 最近快照 '+new Date(r.at*1000).toLocaleString():'';
+      if(row.stamp.textContent!==stamp) row.stamp.setText(stamp);
+      row.fix.hidden=!['empty','stale','legacy','damaged','unknown'].includes(r.code) || !journalBridge.isExport(path,dirs[i]);
+    });
   }
   async apply(dirs, start) {
     if (this.busy) return;
@@ -478,12 +635,18 @@ class SetupModal extends Modal {
       try { await p.persist(); }
       catch (error) { p.settings.sourceDirs=prev; p.settings.startDate=prevStart; throw error; }
       p.coordinator.fileVersions.clear();
-      if (this.active) this.renderFolders();
       await p.syncNow(false);
+      if (this.active) {
+        this.target=null;
+        this.installState='';
+        this.renderFolders();
+        this.show(dirs.length ? 2:0);
+      }
     } finally { this.busy=false; }
   }
   async connect(dir) {
-    if (!await journalBridge.directory(fs,dir)) throw new Error('未找到 MT4JournalBridge 目录。请先挂载采集器，再确认 MT4 实际使用的数据文件夹。');
+    const code=await journalBridge.inspect(fs,path,dir);
+    if (code!=='export') throw new Error(journalBridge.explain(code).action);
     if (!this.active) return;
     const dirs = this.plugin.settings.sourceDirs;
     const exists = dirs.some(d=>journalBridge.localPath(path,d) && journalBridge.key(path,d)===journalBridge.key(path,dir));
@@ -492,25 +655,12 @@ class SetupModal extends Modal {
   async disconnect(dir) {
     await this.apply(this.plugin.settings.sourceDirs.filter(d=>d!==dir));
   }
-  updateStatus() {
-    if (!this.active || !this.status) return;
-    const p=this.plugin, c=p.coordinator;
-    const records=[...new Set(c.sourceFiles.values())].map(id=>c.accounts[id]).filter(Boolean);
-    const active=records.filter(a=>accountStatus(a,records)==='正在采集').length;
-    const error=p.lastError || c.errors[0];
-    const text=error ? '需要检查 · '+error :
-      !p.settings.sourceDirs.length ? '尚未连接 · 选择目录后才会读取记录' :
-      active ? '已连接 · 正在采集 '+active+' 个账号，已识别 '+records.length+' 个账号' :
-      records.length ? '已读到历史记录 · 暂无实时采集，请检查 MT4 连接' :
-      '等待采集 · 请检查目录、账号登录和图表上的采集器';
-    if (this.since && p.settings.startDate) { this.since.value=p.settings.startDate; this.since.disabled=true; }
-    this.status.dataset.state=error ? 'error' : active ? 'ready' : 'idle';
-    if (this.status.textContent!==text) this.status.setText(text);
-  }
   onClose() {
     this.active=false;
+    window.clearInterval(this.probeTimer);
     if (this.plugin.setupModal===this) this.plugin.setupModal=null;
-    this.contentEl.empty(); this.done?.();
+    this.contentEl.empty();
+    this.done?.();
   }
 }
 
@@ -522,7 +672,7 @@ class JournalSettings extends PluginSettingTab {
     root.createEl('h2', { text: 'MT4 Trade Journal · '+desktopName });
     new Setting(root).setName('MT4 采集目录')
       .setDesc('已选 '+plugin.settings.sourceDirs.length+' 个目录。查找不会导入，连接后读取目录中的全部账号和本地历史行情。请留意云同步。')
-      .addButton(button=>button.setButtonText('连接 MT4').setCta().onClick(()=>plugin.openSetup(()=>this.display())));
+      .addButton(button=>button.setButtonText('连接 MT4 与诊断').setCta().onClick(()=>plugin.openSetup(()=>this.display())));
     new Setting(root).setName('交易日志根文件夹').setDesc('库内相对路径。各账号自动建立“模拟账户-账号”或“实盘账户-账号”子文件夹。').addText(input => input.setValue(plugin.settings.journalFolder).onChange(async value => {
       try { plugin.settings.journalFolder = journalRuntime.safeVaultPath(value); await plugin.persist(); }
       catch (_) { /* Keep the last valid value while typing. */ }
@@ -636,8 +786,8 @@ class MT4JournalPlugin extends Plugin {
     this.addRibbonIcon('calculator', 'MT4 交易日记', () => openDesk(this,'form'))
       ?.setAttribute('aria-label','MT4 交易日记 · 开仓计算');
     this.statusBar = this.addStatusBarItem(); this.statusBar.addClass('mt4-journal-status');
-    this.statusBar.addEventListener('click', () => this.openView());
-    this.addCommand({ id: 'connect-mt4', name: '连接 MT4 / 安装采集器', callback: () => this.openSetup() });
+    this.statusBar.addEventListener('click', () => this.needsSetup ? this.openSetup():this.openView());
+    this.addCommand({ id: 'connect-mt4', name: '连接 MT4 / 安装与诊断', callback: () => this.openSetup() });
     for(const [key,name] of Object.entries({form:'新建开仓计划 / 仓位试算',plans:'关联成交与复盘计划',stats:'账户统计与交易研究',blind:'隐藏结果重新判断'}))
       this.addCommand({id:'decision-'+key,name,callback:()=>openDesk(this,key)});
     this.addCommand({ id: 'open-today', name: '打开今天的交易日记', callback: () => this.openToday().catch(error => this.report(error)) });
@@ -674,11 +824,12 @@ class MT4JournalPlugin extends Plugin {
     if (this.pollId) window.clearInterval(this.pollId);
     this.pollId = window.setInterval(() => { void this.syncNow(false); }, this.settings.pollSeconds * 1000);
   }
-  async syncNow(manual = false) {
+  async syncNow(manual = false, forceRead = manual) {
     if (!this.coordinator) return;
     if (this.planWrite) await this.planWrite.catch(()=>{});
     try {
-      const result = await this.coordinator.sync({ forceRead: manual });
+      if (forceRead && this.coordinator.running) await this.coordinator.running;
+      const result = await this.coordinator.sync({ forceRead });
       this.lastError = '';
       if (manual) {
         const images = result.writtenScreenshots ? `，添加复盘图 ${result.writtenScreenshots} 张` : '';
@@ -690,12 +841,14 @@ class MT4JournalPlugin extends Plugin {
   }
   refreshViews() {
     for (const desk of this.openDesks || []) desk.updateToday();
-    const accounts = Object.values(this.coordinator?.accounts || {});
     this.setupModal?.updateStatus();
-    const linked = new Set(this.coordinator.sourceFiles.values());
-    const active = accounts.filter(account => linked.has(account.source.id) && accountStatus(account, accounts) === '正在采集').length;
-    const errors = (this.coordinator?.errors.length || 0) + (this.lastError ? 1 : 0);
-    this.statusBar?.setText(`MT4 ${errors ? '待处理' : active ? '已连接' : '等待采集'} · ${accounts.length} 账号`);
+    const checks=this.settings.sourceDirs.map(dir=>journalBridge.diagnose(this.coordinator,dir));
+    const active=checks.filter(r=>r.live).length;
+    const error=this.coordinator.errors.length || this.lastError;
+    this.needsSetup=!!error || !active || active<checks.length;
+    const state=error ? '同步异常' : !checks.length ? '未连接' : !this.needsSetup ? '已连接' :
+      checks.length===1 ? checks[0].title : active+'/'+checks.length+' 在线';
+    this.statusBar?.setText('MT4 '+state+(this.needsSetup ? ' · '+(checks.length?'诊断':'开始'):' · '+active+' 在线'));
     for (const leaf of this.app.workspace.getLeavesOfType(VIEW)) leaf.view.render();
   }
   report(error) { this.lastError = error.message || String(error); new Notice(this.lastError); this.refreshViews(); }

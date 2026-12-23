@@ -1,4 +1,4 @@
-MT4 Trade Journal 0.17.0  |  Windows / macOS  |  Gu Yu
+MT4 Trade Journal 0.18.0  |  Windows / macOS  |  Gu Yu
 
 使用同一台电脑上的 MT4 和 Obsidian 桌面版。Windows 和 Mac 共用一份采集器，免编译。
 建议先用模拟账户和未开启云同步的本地测试库。不要为了测试下单。
@@ -10,7 +10,7 @@ Windows 也使用这个文件夹名。重开 Obsidian，进入设置 → 第三�
 
 2  安装 MT4 采集器（1.04 可继续同步，自动试算请更新至 1.05）
 只取本包 mt4 文件夹里的 MT4JournalBridge.ex4，无需双击，也不用打开 MetaEditor。
-从社区安装的用户可在插件里点“连接 MT4 → 下载 MT4JournalBridge.ex4”。
+从社区安装的用户可在插件里点“连接 MT4 → 安装采集器 → 下载 MT4JournalBridge.ex4”。
 在 MT4 点 File → Open Data Folder。
 把 MT4JournalBridge.ex4 复制进这个数据文件夹下的 MQL4/Experts。
 回到 MT4，点 View → Navigator，右键 Expert Advisors → Refresh。
@@ -22,7 +22,7 @@ Windows 也使用这个文件夹名。重开 Obsidian，进入设置 → 第三�
 MT4JournalBridge.mq4 复制到 MQL4/Experts，打开该副本并点 Compile，确认 0 errors。
 
 3  在 Obsidian 选择终端
-首次打开按引导操作，或进入 设置 → MT4 Trade Journal → 连接 MT4。
+首次打开按引导操作，或进入 设置 → MT4 Trade Journal → 连接 MT4 与诊断。
 先点“查找 MT4 终端”，核对目录后再点对应的“连接”。该目录所有账号都会导入。
 如需补录历史，连接前请设置首次导入起始日，并在 MT4 加载所需的账户历史。
 切换登录账号后，首次同步到已连接的新账号会自动创建独立文件夹。旧账号的目录和日记保留。
@@ -31,7 +31,10 @@ MT4JournalBridge.mq4 复制到 MQL4/Experts，打开该副本并点 Compile，�
 找不到终端时，在 MT4 点 File → Open Data Folder，复制实际数据文件夹路径。
 Windows 资源管理器选中地址栏，按 Ctrl+C。便携版和券商定制版也适用。
 macOS 在 Finder 选中目录，按 Option+Command+C。请使用 Mac 本机路径。
-在引导页展开“没有找到？粘贴 MT4 数据文件夹路径”，贴入并点击“连接”。
+在“选择终端”页展开“手动粘贴数据文件夹路径”，贴入后点“检查路径”。
+若未安装或挂载，请按提示操作。确认目录后点“连接”。
+在“检查连接”查看问题和修复方法。修复后可点“重新检查”。无需下单测试。
+今后可从工作台“更多 → 连接与诊断”返回此页。
 
 4  日常使用
 工作台顶部可以切换账号或打开当日日记，没有内容时显示「今日暂无日记」。要同步或打开交易侧栏，点「更多」。

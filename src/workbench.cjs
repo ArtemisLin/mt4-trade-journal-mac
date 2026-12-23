@@ -1,9 +1,9 @@
 // Appended to the desktop plugin bundle. Only the selected account may be read.
 const P = journalPlanning;
 function recentQuote(plugin,a){
-  const q=a?.planning,age=Date.now()/1000-a?.captured_at_utc;
-  if(!q||age< -2||age>30||age+a.server_time-q.tick>35||accountStatus(a,Object.values(plugin.coordinator.accounts))!=='正在采集')return null;
-  return q;
+  if (!a || (plugin.coordinator.sourceHealth && !liveAccount(plugin.coordinator,a))) return null;
+  const age=Date.now()/1000-a.captured_at_utc;
+  return journalBridge.freshQuote(a,age) && accountStatus(a,Object.values(plugin.coordinator.accounts))==='正在采集' ? a.planning:null;
 }
 function connectDesk(plugin){
   if(plugin.openSetup)return plugin.openSetup();
@@ -420,7 +420,7 @@ class DecisionDesk extends Modal {
         await plugin.syncNow(true);
         if(this.tab==='plans'||this.tab==='stats')this.show(this.tab,true);
       });
-      item('连接 MT4',()=>connectDesk(plugin));
+      item('连接与诊断',()=>connectDesk(plugin));
       item('打开交易侧栏',async()=>{await plugin.openView();this.close()});
       const rect=more.getBoundingClientRect();
       menu.showAtPosition({x:rect.left,y:rect.bottom});

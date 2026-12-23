@@ -328,6 +328,7 @@ function insertQuickNote(content, text, stamp, context = '', ticket = '') {
 class SyncCoordinator {
   constructor({ vault, fs, path, core, settings, accounts = {}, persist = async () => {}, now = () => Date.now(), renderReview = chart.render }) {
     Object.assign(this, { vault, fs, path, core, settings, accounts, persist, now, renderReview });
+    this.sourceHealth = new Map(); this.sourceIssues = new Map();
     this.sourceFiles = new Map(); this.fileVersions = new Map(); this.dirtyDays = new Set(); this.dirtyTrades = new Set();
     this.pendingFolders = new Set();
     this.stateDirty = assignAccountFolders(accounts);
@@ -497,14 +498,15 @@ class SyncCoordinator {
   async _sync({ forceRead = false } = {}) {
     this.errors = []; this.warnings = [];
     const result = { inserted: 0, updated: 0, unchanged: 0, readFiles: 0, writtenDays: 0, writtenTrades: 0, writtenScreenshots: 0, missingDirs: 0 };
+    // Replace the live index together. Cached accounts must not mask a rejected file.
+    const health=new Map(), issues=new Map();
     const snapshots = [];
-    const present = new Set();
     const reviews = [];
     for (const directory of [...new Set(this.settings.sourceDirs || [])]) {
-      if (!bridge.localPath(this.path, directory)) { this.errors.push('采集目录必须是绝对路径：' + directory); continue; }
+      if (!bridge.localPath(this.path, directory)) { issues.set(directory,'invalid'); this.errors.push('采集目录必须是绝对路径：' + directory); continue; }
       let names;
       try { names = await this.fs.readdir(directory, { withFileTypes: true }); }
-      catch (error) { if (error.code === 'ENOENT') result.missingDirs++; else this.errors.push('无法读取采集目录：' + error.message); continue; }
+      catch (error) { issues.set(directory,bridge.fileIssue(error)); if (error.code === 'ENOENT') result.missingDirs++; else this.errors.push('无法读取采集目录：' + error.message); continue; }
       for (const entry of names) {
         if (!entry.isFile()) continue;
         const filename = this.path.join(directory, entry.name);
@@ -517,21 +519,35 @@ class SyncCoordinator {
         }
         if (!/^mt4-journal-[a-zA-Z0-9_-]+\.json$/.test(entry.name)) continue;
         try {
-          present.add(filename);
           const stat = await this.fs.lstat(filename);
           if (!stat.isFile()) continue;
-          if (stat.size > 32 * 1024 * 1024) throw new Error('快照超过 32 MB，已跳过。');
+          if (stat.size > 32 * 1024 * 1024) {
+            issues.set(directory,'large');
+            this.errors.push(entry.name + '：快照超过 32 MB，已跳过。');
+            continue;
+          }
           const version = stat.mtimeMs + ':' + stat.size;
-          if (!forceRead && this.sourceFiles.has(filename) && this.fileVersions.get(filename) === version) continue;
-          snapshots.push({ filename, version, snapshot: this.core.parseSnapshot(await this.fs.readFile(filename, 'utf8')) });
-          result.readFiles++;
-        } catch (error) { this.errors.push(entry.name + '：' + error.message); }
+          if (!forceRead && this.sourceHealth.has(filename) && this.fileVersions.get(filename) === version) {
+            health.set(filename, this.sourceHealth.get(filename));
+            continue;
+          }
+          const raw=await this.fs.readFile(filename, 'utf8');
+          try {
+            snapshots.push({ filename, directory, version, snapshot: this.core.parseSnapshot(raw) });
+            result.readFiles++;
+          } catch (error) {
+            issues.set(directory,'damaged');
+            this.errors.push(entry.name + '：' + error.message);
+          }
+        } catch (error) {
+          issues.set(directory,bridge.fileIssue(error));
+          this.errors.push(entry.name + '：' + error.message);
+        }
       }
     }
-    for (const file of this.sourceFiles.keys()) if (!present.has(file)) this.sourceFiles.delete(file);
     snapshots.sort((a, b) => a.snapshot.captured_at_utc - b.snapshot.captured_at_utc);
     if (!this.settings.startDate && snapshots.length) this.settings.startDate = new Date(snapshots[snapshots.length - 1].snapshot.server_time * 1000).toISOString().slice(0, 10);
-    for (const { filename, version, snapshot } of snapshots) {
+    for (const { filename, directory, version, snapshot } of snapshots) {
       try {
         const previous = this.accounts[snapshot.source.id] || null;
         const merged = this.core.mergeSnapshot(previous, snapshot, this.settings);
@@ -547,9 +563,13 @@ class SyncCoordinator {
         for (const key of ['inserted', 'updated', 'unchanged']) result[key] += merged[key] || 0;
         for (const day of merged.changedDays || []) if (!this.settings.startDate || day >= this.settings.startDate) this.markDay(day, snapshot.source.id);
         this.warnings.push(...(merged.warnings || [])); this.fileVersions.set(filename, version);
-        this.sourceFiles.set(filename, snapshot.source.id);
-      } catch (error) { this.errors.push('快照没有入库：' + error.message); }
+        health.set(filename,{directory, id:snapshot.source.id, at:snapshot.captured_at_utc,
+          connected:snapshot.connected, hasPlanning:Object.prototype.hasOwnProperty.call(snapshot,'planning')});
+      } catch (error) { issues.set(directory,'merge'); this.errors.push('快照没有入库：' + error.message); }
     }
+    this.sourceHealth=health;
+    this.sourceIssues=issues;
+    this.sourceFiles=new Map(Array.from(health,([file,row])=>[file,row.id]));
     if (assignAccountFolders(this.accounts)) this.stateDirty = true;
     if (this.stateDirty) { await this.persist(this.accounts); this.stateDirty = false; }
     await this.prepareAccountFolders();
