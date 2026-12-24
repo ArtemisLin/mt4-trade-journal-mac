@@ -145,7 +145,41 @@ function tradeMarkers(ticket) {
   const prefix = '<!-- mt4-journal:trade:' + ticket;
   return { start: prefix + ':auto:start -->', end: prefix + ':auto:end -->', sectionEnd: prefix + ':end -->' };
 }
+// Live Preview used to copy hidden closing comments with the review text.
+// Build a same-length index only for an otherwise broken note. Never write this
+// index back. The original review (including the stray comments) stays intact.
 function sectionBounds(content, ticket) {
+  try { return strictSectionBounds(content,ticket); }
+  catch (error) {
+    const ignored=[];
+    let owner=null;
+    const index=content.replace(/^<!-- mt4-journal:trade:(\d+):(auto:start|auto:end|end) -->(?=\r?$)|^## 订单 \d+[ \t]*(?=\r?$)/gm,
+      (line,id,kind,at)=>{
+        if (kind!=='auto:end') { owner=null; return line; }
+        if (!owner) { owner={id,end:at+line.length}; return line; }
+        // An adjacent duplicate is still ambiguous. Only accept a standalone
+        // comment in the editable area beyond a complete facts paragraph.
+        if (!/^\r?\n[ \t]*\r?\n/.test(content.slice(owner.end,at))) return line;
+        ignored.push({owner,id,at});
+        return ' '.repeat(line.length);
+      });
+    if (!ignored.length) throw error;
+    const checked=new Map();
+    const bounds=id=>{
+      if (!checked.has(id)) checked.set(id,strictSectionBounds(index,id));
+      return checked.get(id);
+    };
+    for (const {owner,id,at} of ignored) {
+      const section=bounds(owner.id);
+      if (!section || section.end!==owner.end || at>=section.sectionEnd) throw error;
+      // A foreign ticket can be absent (copied across days) or have its own
+      // complete section. A misplaced real end must never complete a section.
+      if (!bounds(id) && new RegExp('^## 订单 '+id+'[ \\t]*\\r?$','m').test(index)) throw error;
+    }
+    return bounds(String(ticket));
+  }
+}
+function strictSectionBounds(content, ticket) {
   const markers = tradeMarkers(ticket);
   const counts = Object.fromEntries(Object.entries(markers).map(([key, value]) => [key, content.split(value).length - 1]));
   if (Object.values(counts).every(count => count === 0)) return null;

@@ -1,4 +1,4 @@
-MT4 Trade Journal 0.19.0  |  Windows / macOS  |  Gu Yu
+MT4 Trade Journal 0.19.1  |  Windows / macOS  |  Gu Yu
 
 使用同一台电脑上的 MT4 和 Obsidian 桌面版。Windows 和 Mac 共用一份采集器，免编译。
 建议先用模拟账户和未开启云同步的本地测试库。不要为了测试下单。

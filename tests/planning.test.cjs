@@ -807,3 +807,94 @@ test('the packaged picker is scoped to the journal account even when the desk is
   await reopen.contentEl.find('清除标签').callbacks.click();
   assert.equal(C.tradeReview(a.source,r,settings).label,'');
 });
+
+test('live journal clipboard excludes hidden order boundaries but preserves code, user comments and other modes',()=>{
+ const facet={of:f=>f};
+ const [field,,output,input,guard]=editorTags.makeEditorExtension({
+   StateField:{define:s=>s},EditorState:{changeFilter:facet,transactionFilter:facet},
+   EditorView:{clipboardOutputFilter:facet,clipboardInputFilter:facet},
+   Decoration:{set:r=>r,replace:()=>({range:(from,to)=>({from,to})})},
+   editorInfoField:'file',editorLivePreviewField:'live',isJournal:path=>path==='day.md'
+ });
+ const end=R.tradeMarkers(101).end;
+ const data=[C.START,'',C.END,'',end,'','手写复盘 ![[图.png]]','',R.tradeMarkers(101).sectionEnd].join('\n');
+ let pos=0;
+ const rows=data.split('\n').map((text,i)=>{const from=pos;pos+=text.length+1;return {from,to:pos-1,number:i+1,text}});
+ const doc={length:data.length,sliceString:(a,b)=>data.slice(a,b),lines:rows.length,line:n=>rows[n-1],lineAt:i=>rows.find(r=>r.from<=i&&r.to>=i)};
+ function state(path='day.md',live=true) {
+   const s={doc,selection:{ranges:[{}],main:{empty:false,from:data.indexOf(end)}},field:k=>k==='file'?{file:{path}}:k==='live'?live:current};
+   const current=field.create(s);
+   return s;
+ }
+ const keep=['手写复盘 ![[图.png]]','<!-- 复盘 -->',end+' 保留这句','~~~markdown',end,'~~~'].join('\r\n');
+ for(const filter of [input,output]){
+   const raw=end+'\r\n'+keep;
+   assert.equal(filter(raw,state()),keep);
+   assert.equal(filter(raw,state('day.md',false)),raw);
+   assert.equal(filter(raw,state('ideas.md')),raw);
+ }
+ const replace=(from,to,insert='')=>guard({docChanged:true,isUserEvent:x=>x==='input'||x==='input.paste',startState:state(),
+   changes:{iterChanges:f=>f(from,to,from,from+insert.length,insert)}});
+ const first=data.indexOf(end),review=data.indexOf('手写复盘');
+ for(const str of ['','新的复盘']){
+   const result=replace(first-1,review+3,str);
+   assert.deepEqual(result.changes,{from:review,to:review+3,insert:str});
+   assert.equal(result.selection.anchor,review+str.length);
+ }
+ assert.deepEqual(replace(first-5,review+3,'跨越边界'),[]);
+ assert.equal(replace(review,review+3).docChanged,true);
+});
+
+test('copied auto-end paragraphs in manual notes survive label changes, rollback and resync without moving the true end',async()=>{
+ const r=tagTrade(-8),s=tagTrade(3,'102'),a={...a0,records:{101:r,102:s}};
+ const v=vault(),settings={journalFolder:'Journal'};
+ const coordinator=new R.SyncCoordinator({settings,vault:v,accounts:{acct:a},core:C});
+ const write=()=>R.writeDay({vault:v,core:C,account:a,settings,day:r.openDay});
+ const {path}=await write(),m=R.tradeMarkers(101),original=v.texts.get(path);
+ const ctx={settings,coordinator,core:C,vault:v,persist:async()=>{}};
+ const tag=x=>R.saveTradeReview(ctx,tagTarget(a,r,settings),x);
+ const other=R.tradeMarkers(999).end,local=R.tradeMarkers(102).end;
+ for(const fragments of [[other],[other,m.end],[local],[m.end]]) {
+   const manual=fragments.join('\n\n')+'\n\n我的复盘 ![[image.png]]';
+   const text=original.replace(m.end,m.end+'\n\n'+manual);
+   for(const nl of ['\n','\r\n']){
+     const body=text.replace(/\n/g,nl);
+     v.texts.set(path,body);
+     assert.equal(R.sectionBounds(body,'101').end,body.indexOf(m.end)+m.end.length);
+     await tag('follow');await tag('break');
+     assert.equal(v.texts.get(path).replace('　·　**需要纠正的亏损**',''),body);
+     ctx.persist=async()=>{throw Error('no write')};
+     await assert.rejects(tag(''),/no write/);
+     assert.equal(v.texts.get(path).replace('　·　**需要纠正的亏损**',''),body);
+     ctx.persist=async()=>{};await tag('');
+     assert.equal(v.texts.get(path),body);
+     await write();await write();
+     assert.ok(v.texts.get(path).includes(manual.replace(/\n/g,nl)));
+     assert.equal(v.texts.get(path).split('## 订单 ').length,3);
+   }
+ }
+});
+test('real overlap, missing ends, nested orders and ambiguous duplicates still block tags and daily rewrites',async()=>{
+ const r=tagTrade(-8),s=tagTrade(3,'102'),a={...a0,records:{101:r,102:s}};
+ const v=vault(),settings={journalFolder:'Journal'};
+ const coordinator=new R.SyncCoordinator({settings,vault:v,accounts:{acct:a},core:C});
+ const write=()=>R.writeDay({vault:v,core:C,account:a,settings,day:r.openDay});
+ const {path}=await write(),m=R.tradeMarkers(101),b=R.tradeMarkers(102),original=v.texts.get(path);
+ const ctx={settings,coordinator,core:C,vault:v,persist:async()=>assert.fail('unsafe save')};
+ for(const body of [
+   original.replace(m.end,''),
+   original.replace(m.end,m.end+'\n'+m.end),
+   original.replace(m.end,b.end+'\n\n'+m.end),
+   original.replace(b.end,'').replace(m.end,m.end+'\n\n'+b.end),
+   original.replace(m.end,m.end+'\n\n'+b.start),
+   original.replace(m.end,m.end+'\n\n'+b.sectionEnd),
+   original.replace(m.end,m.end+'\n\n## 订单 999\n\n'+R.tradeMarkers(999).end),
+   original.replace(m.sectionEnd,''),
+   original.replace(m.end,m.end+'\n\n'+m.end)+ '\n## 订单 101\n',
+ ]){
+   v.texts.set(path,body);
+   await assert.rejects(R.saveTradeReview(ctx,tagTarget(a,r,settings),'break'),/标记|交叉|标题/);
+   await assert.rejects(write(),/标记|交叉|标题/);
+   assert.equal(v.texts.get(path),body);assert.equal(settings.tradeReviews,undefined);
+ }
+});

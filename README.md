@@ -6,6 +6,12 @@ Keep one Markdown journal per trading day and account. Review individual trades 
 
 [下载 MT4 采集器（.ex4，免编译）](https://github.com/ArtemisLin/mt4-trade-journal-mac/releases/latest/download/MT4JournalBridge.ex4) · [完整安装包](https://github.com/ArtemisLin/mt4-trade-journal-mac/releases/latest/download/MT4-Trade-Journal.zip) · [English installation](#installation) · [反馈](https://github.com/ArtemisLin/mt4-trade-journal-mac/issues/new/choose)
 
+## 0.19.1 · 复盘复制与标签修复
+
+在交易日记的实时阅览中，复制和粘贴复盘文字时会过滤隐藏的订单标记。剪切或替换选区边缘的文字时，原订单的隐藏标记会保留。若一次选中了多段文字和中间的订单边界，请分段编辑。
+
+旧日记中，复盘区夹带的独立结束标记不再阻止切换标签或同步。插件只在解析时跳过可确认的多余标记，保留原文。若订单确实交叉、起始标记缺失或归属不明，插件仍会暂停写入。
+
 ## 0.19.0 · 逐笔交易标签
 
 在日记里点净盈亏旁的「＋ 打标签」，选择「遵守交易系统」或「违反交易系统」。点已选标签可以修改或清除。只有自己标记过的订单才会归类。

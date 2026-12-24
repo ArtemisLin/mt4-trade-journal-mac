@@ -87,6 +87,30 @@ function presentation(doc,widgets,headings) {
   });
   return regions.length?regions.concat(identifiers):regions;
 }
+// CodeMirror copies document text, including comments hidden by decorations.
+// Filter exact machine lines only in a marked Live Preview journal. Preserve
+// user comments, code samples and the original line endings of retained text.
+function reviewClipboard(text,state,field) {
+  if (!text.includes('mt4-journal:')) return text;
+  const {path,regions}=state.field(field);
+  if (!path || !regions.length) return text;
+  let fence=null;
+  function inCode(line) {
+    const mark=/^ {0,3}(\x60{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (mark && mark[1][0]===fence[0] && mark[1].length>=fence.length && !mark[2].trim()) fence=null;
+      return true;
+    }
+    if (mark) fence=mark[1];
+    return !!mark;
+  }
+  const first=state.doc.lineAt(state.selection.main.from).number;
+  for (let n=1;n<first;n++) inCode(state.doc.line(n).text);
+  return text.replace(/[^\r\n]*(?:\r\n|\n|\r|$)/g,part=>{
+    const line=part.replace(/[\r\n]+$/,'');
+    return !inCode(line) && line.includes('mt4-journal:') && generatedLine(line) ? '' : part;
+  });
+}
 function makeEditorExtension({StateField,EditorState,EditorView,Decoration,WidgetType,ViewPlugin,editorInfoField,editorLivePreviewField,isJournal,planOptions,tagOptions}) {
   class FactWidget extends (WidgetType || class {}) {
     constructor(data,path,ticket) { super(); this.data=data; this.path=path; this.ticket=ticket; }
@@ -123,6 +147,10 @@ function makeEditorExtension({StateField,EditorState,EditorView,Decoration,Widge
       EditorView.atomicRanges.of(view=>view.state.field(self).atomic)
     ]
   });
+  const clipboard=[];
+  for (const facet of [EditorView?.clipboardOutputFilter,EditorView?.clipboardInputFilter]) {
+    if (facet) clipboard.push(facet.of((text,state)=>reviewClipboard(text,state,field)));
+  }
   // Atomic regions make arrow keys skip hidden text. Don't let a single
   // Backspace/Delete silently erase the marker that bounds the next order.
   const guard=EditorState.changeFilter.of(tr=>{
@@ -135,7 +163,37 @@ function makeEditorExtension({StateField,EditorState,EditorView,Decoration,Widge
     });
     return safe;
   });
-  if(!ViewPlugin)return [field,guard];
+  // A visual selection can begin or end on a hidden line. Trim that edge
+  // before cutting or replacing, retaining both the comment and its newline.
+  // Never delete the selected text if its replacement cannot be inserted.
+  if (EditorState.transactionFilter) clipboard.push(EditorState.transactionFilter.of(tr=>{
+    const state=tr.startState;
+    if (!tr.docChanged || state.selection.main.empty ||
+        !(tr.isUserEvent('delete') || tr.isUserEvent('input') || tr.isUserEvent('move'))) return tr;
+    const {regions}=state.field(field);
+    if (!regions.length) return tr;
+    let count=0,edit,blocked=false;
+    tr.changes.iterChanges((from,to,fromB,toB,insert)=>{
+      count++;
+      if (from===to) return;
+      let a=from,b=to;
+      for (const region of regions) {
+        const left=Math.max(0,region.from-1),right=Math.min(state.doc.length,region.to+1);
+        if (to<=left || from>=right) continue;
+        if (from>=left || !state.doc.sliceString(from,left).trim()) a=Math.max(a,right);
+        else if (to<=right || !state.doc.sliceString(right,to).trim()) b=Math.min(b,left);
+        else blocked=true;
+      }
+      if (a!==from || b!==to) edit={from:a,to:b,insert};
+    });
+    if (blocked) return [];
+    if (!edit) return tr;
+    if (edit.from>=edit.to || count!==1 || state.selection.ranges.length!==1) return [];
+    return {changes:edit,selection:{anchor:edit.from+edit.insert.length},scrollIntoView:tr.scrollIntoView,
+      userEvent:tr.isUserEvent('input.paste')?'input.paste':tr.isUserEvent('delete.cut')?'delete.cut':
+        tr.isUserEvent('delete')?'delete':'input'};
+  }));
+  if(!ViewPlugin)return [field,guard,...clipboard];
   // Obsidian creates the live callout widget after the Markdown postprocessor
   // has run. Only watch the editor displaying this account's marked plan.
   const plans=ViewPlugin.fromClass(class {
@@ -168,6 +226,6 @@ function makeEditorExtension({StateField,EditorState,EditorView,Decoration,Widge
       this.frame=0;
     }
   });
-  return [field,guard,plans];
+  return [field,guard,plans,...clipboard];
 }
 module.exports={generatedLine,hiddenRegions,presentation,makeEditorExtension};
