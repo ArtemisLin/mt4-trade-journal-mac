@@ -543,6 +543,35 @@ function renderDailyIndex(day, account, options = {}) {
 // The daily layout keeps facts in small, per-ticket managed blocks. Everything
 // outside each block is the trader's editable text and screenshots.
 function periodKey(source, record) { return [source.id, record.ticket, record.open_time].join('-'); }
+// Only the trader's decision is stored. The outcome always follows the current net result.
+const reviewLabels={
+  follow:{win:'合格的盈利',loss:'合格的亏损',flat:'遵守 · 持平',open:'遵守交易系统'},
+  break:{win:'危险的盈利',loss:'需要纠正的亏损',flat:'违反 · 持平',open:'违反交易系统'}
+};
+function tradeReview(source,record,settings={},choice=settings.tradeReviews?.[periodKey(source,record)]) {
+  const verdict=choice==='follow'||choice==='break' ? choice:'';
+  const amount=record.close_time ? Number(fixed(net(record))) : null;
+  const outcome=amount===null?'open':amount>0?'win':amount<0?'loss':'flat';
+  return {verdict,outcome,amount,label:verdict ? reviewLabels[verdict][outcome] : '',
+    tone:verdict ? verdict+'-'+outcome : 'unmarked'};
+}
+function reviewSummary(source,records,settings) {
+  const groups={unmarked:[],flat:[]};
+  for(const verdict of ['follow','break'])for(const outcome of ['win','loss'])groups[verdict+'-'+outcome]=[];
+  for(const r of records) {
+    if (!TRADES.has(r.type)||!r.close_time) continue;
+    const tag=tradeReview(source,r,settings);
+    groups[tag.verdict && tag.outcome==='flat'?'flat':tag.tone].push(r);
+  }
+  return groups;
+}
+function tradeHeadline(record,source,options) {
+  const outcome=record.close_time ? '已实现净盈亏：**'+fixed(net(record))+' '+escape(source.currency)+'**' : '尚未确认平仓，不计入已实现结果';
+  const tag=tradeReview(source,record,options);
+  return '**'+escape(record.symbol)+' · '+orderType(record.type)+' · '+record.lots+' 手**　·　'+outcome+
+    (tag.label ? '　·　**'+tag.label+'**':'');
+}
+
 function tradePeriod(source, record, settings) {
   const manual = settings.replayPeriods?.[periodKey(source, record)];
   const observed = ({60:'H1',240:'H4',1440:'D1'})[record.observed_period];
@@ -557,9 +586,8 @@ function renderDailyTradeData(record, account, options = {}) {
   const end = `<!-- mt4-journal:trade:${record.ticket}:auto:end -->`;
   const closed = record.close_time > 0;
   // Plain Markdown remains usable in Source mode, exports and other editors.
-  const result = closed ? `已实现净盈亏：**${fixed(net(record))} ${escape(source.currency)}**` : '尚未确认平仓，不计入已实现结果';
   const facts = [
-    `**${escape(record.symbol)} · ${orderType(record.type)} · ${record.lots} 手**　·　${result}`,
+    tradeHeadline(record,source,options),
     `入场 **${record.open_price}**（${rawTime(record.open_time)}）` +
       (closed ? ` → 出场 **${record.close_price}**（${rawTime(record.close_time)}）` : ''),
     `最新采集止损：${record.stop_loss}　·　止盈：${record.take_profit}`,
@@ -627,4 +655,4 @@ function renderDailyJournalSummary(day, account, options = {}) {
   return lines.join('\n');
 }
 
-module.exports = { periodKey, tradePeriod, renderDailyJournalSummary, renderDailyTradeData, createDailyTradeSection, parseSnapshot, mergeSnapshot, renderDailyData, createDailyNote, renderTradeData, createTradeNote, renderDailyIndex, replaceManagedBlock, dateKey, todayKey, START, END };
+module.exports = { reviewLabels, tradeReview, reviewSummary, tradeHeadline, periodKey, tradePeriod, renderDailyJournalSummary, renderDailyTradeData, createDailyTradeSection, parseSnapshot, mergeSnapshot, renderDailyData, createDailyNote, renderTradeData, createTradeNote, renderDailyIndex, replaceManagedBlock, dateKey, todayKey, START, END };

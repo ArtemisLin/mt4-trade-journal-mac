@@ -119,7 +119,7 @@ function desk(account,v,extra={}){
  const notices=[];
  const o={Plugin:class{},PluginSettingTab:class{},ItemView:class{},MarkdownRenderChild:class{},Modal:class{constructor(){this.modalEl=new MockNode();this.contentEl=new MockNode()}},Notice:class{constructor(t){notices.push(t)}}};
  const env={module:{exports:{}},process:{platform:'darwin'},require:name=>name==='obsidian'?o:require(name),console};
- vm.runInNewContext(io.readFileSync(path.join(__dirname,'../main.js'),'utf8')+'\nmodule.exports=DecisionDesk;module.exports.edit={journalPlanOptions,commitPlanEdit,PlanEditor};',env);
+ vm.runInNewContext(io.readFileSync(path.join(__dirname,'../main.js'),'utf8')+'\nmodule.exports=DecisionDesk;module.exports.edit={journalPlanOptions,commitPlanEdit,PlanEditor,journalTagOptions,TradeReviewModal,readingTicket};',env);
  const settings={journalFolder:'Journal',sourceDirs:[],dateBasis:'server',timeZone:'UTC'};
  const accounts={acct:account,...extra};
  const plugin={app:{vault:v},settings,currentDay:()=>new Date().toISOString().slice(0,10),coordinator:{accounts,markDay(){}},persist:async()=>{},refreshViews(){},getAccount:id=>accounts[id||settings.selectedAccountId||'acct']};
@@ -675,4 +675,135 @@ test('linked comparison appears in saved records, journal card and closed-plan s
  card.find('计划与实际');card.find('360.00');card.find('+270.00');card.find('+0.03');
  modal.show('plans');modal.contentEl.find('计划与实际');modal.contentEl.find('+270.00');
  modal.show('stats');modal.contentEl.find('计划与实际 · 手数一致率 0.00%');modal.contentEl.find('手数增加');
+});
+
+const layoutTags=require('../src/layout.cjs');
+const editorTags=require('../src/editor.cjs');
+function tagTarget(a,r,settings){
+  return {sourceId:a.source.id,ticket:r.ticket,path:R.tradePath(settings,a,r),key:C.periodKey(a.source,r),
+    previous:C.tradeReview(a.source,r,settings).verdict,headline:C.tradeHeadline(r,a.source,settings)};
+}
+function tagTrade(profit,ticket='101'){
+  const r=order(ticket);
+  return {...r,profit,close_time:at+900,closeDay:r.openDay,close_price:1999};
+}
+test('review labels combine explicit adherence with net results including charges and separate flat, open and untagged trades',()=>{
+  const s=a0.source;
+  const follow={tradeReviews:{}},mark=(r,v)=>{follow.tradeReviews[C.periodKey(s,r)]=v;return r};
+  assert.equal(C.tradeReview(s,order(),{},'follow').label,'遵守交易系统');
+  assert.equal(C.tradeReview(s,tagTrade(0),{},'break').label,'违反 · 持平');
+  assert.equal(C.tradeReview(s,tagTrade(4),{},'other').label,'');
+  const rows=[mark(tagTrade(12),'follow'),mark({...tagTrade(1,'102'),commission:-1,swap:-2},'follow'),
+    mark(tagTrade(10,'103'),'break'),mark(tagTrade(-1,'104'),'break'),tagTrade(6,'105'),
+    mark(tagTrade(.001,'106'),'follow'),order('107'),{...tagTrade(99,'108'),type:'balance'}];
+  assert.deepEqual(rows.slice(0,5).map(r=>C.tradeReview(s,r,follow).label),
+    ['合格的盈利','合格的亏损','危险的盈利','需要纠正的亏损','']);
+  assert.equal(C.tradeReview(s,rows[1],follow).amount,-2);
+  assert.equal(C.tradeReview({...s,id:'other'},rows[0],follow).label,'');
+  assert.equal(C.tradeReview(s,{...rows[0],open_time:at+8},follow).label,'');
+  const groups=C.reviewSummary(s,rows,follow);
+  assert.equal(Object.values(groups).flat().length,6);
+  assert.equal(groups['break-win'][0].ticket,'103');
+  assert.equal(groups.flat[0].ticket,'106');
+  assert.equal(groups.unmarked[0].ticket,'105');
+});
+test('mark, change and clear are scoped to one trade line and survive restart, resync and late profit correction',async()=>{
+  const a=structuredClone(a0),v=vault(),settings={journalFolder:'Journal',timeZone:'UTC',dateBasis:'server'};
+  const r=tagTrade(-8),s=tagTrade(4,'102');a.records={101:r,102:s};
+  const coordinator=new R.SyncCoordinator({settings,vault:v,accounts:{acct:a},core:C});
+  const write=()=>R.writeDay({vault:v,account:a,core:C,settings,day:r.openDay});
+  const {path}=await write();
+  let disk;
+  const ctx={settings,vault:v,core:C,coordinator,persist:async()=>{disk=JSON.stringify(settings)}};
+  const initial=R.insertQuickNote(v.texts.get(path),'保留我的复盘 ![[chart.png]]','10:00:00','','101');
+  v.texts.set(path,initial);
+  const stale=tagTarget(a,r,settings);
+  await R.saveTradeReview(ctx,stale,'follow');
+  assert.equal(v.texts.get(path).replace('　·　**合格的亏损**',''),initial);
+  await assert.rejects(R.saveTradeReview(ctx,stale,'break'),/已更新/);
+  await R.saveTradeReview(ctx,tagTarget(a,r,settings),'break');
+  assert.equal(v.texts.get(path).replace('　·　**需要纠正的亏损**',''),initial);
+  Object.assign(settings,JSON.parse(disk));await write();await write();
+  assert.equal(v.texts.get(path).split('需要纠正的亏损').length,2);
+  r.profit=10;
+  await write();
+  assert.match(v.texts.get(path),/危险的盈利/);
+  assert.doesNotMatch(v.texts.get(path),/需要纠正的亏损/);
+  assert.match(v.texts.get(path),/保留我的复盘 !\[\[chart.png\]\]/);
+  await R.saveTradeReview(ctx,tagTarget(a,r,settings),'');
+  assert.doesNotMatch(v.texts.get(path),/危险的盈利/);
+  assert.deepEqual(settings.tradeReviews,{});
+  assert.equal(C.tradeReview(a.source,s,settings).label,'');
+});
+test('journal protection and rollback cover a failed save, wrong owner, duplicated boundaries and stale manual edits',async()=>{
+  const r=tagTrade(10),a={...a0,records:{101:r}},v=vault(),settings={journalFolder:'Journal'};
+  const coordinator=new R.SyncCoordinator({settings,vault:v,accounts:{acct:a},core:C});
+  const ctx={settings,coordinator,core:C,vault:v,persist:async()=>{throw Error('read only')}};
+  const {path}=await R.writeDay({vault:v,core:C,account:a,settings,day:r.openDay});
+  const original=v.texts.get(path).replace(/\n/g,'\r\n');
+  const save=()=>R.saveTradeReview(ctx,tagTarget(a,r,settings),'break');
+  v.texts.set(path,original);
+  await assert.rejects(save(),/read only/);
+  assert.equal(v.texts.get(path),original);assert.equal(settings.tradeReviews,undefined);
+  ctx.persist=async()=>{};
+  for(const invalid of [original.replace(/account_id: .*/,'account_id: "other"'),original+'\n'+original,original.replace('手**　·　已实现','手**　·　批注已实现')]){
+    v.texts.set(path,invalid);
+    await assert.rejects(save());
+    assert.equal(v.texts.get(path),invalid);
+    assert.equal(settings.tradeReviews,undefined);
+  }
+});
+test('live preview and reading mode show the same clickable outcome beside the amount',()=>{
+  const r=tagTrade(9),a={...a0,records:{101:r}};
+  const settings={tradeReviews:{[C.periodKey(a.source,r)]:'break'}};
+  const md=C.renderDailyJournalSummary(r.openDay,a,settings)+'\n'+C.createDailyTradeSection(r,a,settings);
+  const lines=md.split('\n');let pos=0;
+  const docLines=lines.map((text,i)=>{const from=pos;pos+=text.length+1;return {from,to:pos-1,number:i+1,text}});
+  const doc={lines:lines.length,line:i=>docLines[i-1],lineAt:p=>docLines.find(l=>p>=l.from&&p<=l.to)};
+  const widgets=[];
+  editorTags.presentation(doc,widgets,[]);
+  const w=widgets.find(w=>w.ticket==='101');
+  assert.equal(w.data.savedLabel,'危险的盈利');
+  let clicks=0;
+  const options={...C.tradeReview(a.source,r,settings),open:()=>clicks++};
+  const ownerDocument={createElement(tag){const node=new MockNode(tag);node.classList={add(){}};return node;}};
+  const live=layoutTags.renderFacts(ownerDocument,w.data,r.openDay,options);
+  const p={ownerDocument,closest:()=>false,querySelector:s=>s==='strong',replaceChildren(node){this.node=node;}};
+  p.childNodes=md.slice(w.from,w.to).replace(/\*\*/g,'').split('\n').flatMap((textContent,i)=>[...(i?[{nodeName:'BR'}]:[]),{nodeName:'#text',textContent}]);
+  layoutTags.styleReading({querySelectorAll:s=>s==='p'?[p]:[]},r.openDay,null,()=>options);
+  for(const root of [live,p.node]){
+    const button=root.find('危险的盈利').parentElement;
+    assert.equal(button.attrs['data-tone'],'break-win');
+    assert.ok(button.parentElement.find('+9.00 USD'));
+    button.callbacks.click({preventDefault(){},stopPropagation(){}});
+  }
+  assert.equal(clicks,2);
+});
+test('the packaged picker is scoped to the journal account even when the desk is viewing a different one',async()=>{
+  const r=tagTrade(-3),a={...a0,records:{101:r}},v=vault();
+  const {modal,settings,edit}=desk(a,v);
+  const plugin=modal.plugin;
+  const {path}=await R.writeDay({vault:v,core:C,account:a,settings,day:r.openDay});
+  const data=layoutTags.parseFacts(C.renderDailyTradeData(r,a,settings).split('\n').slice(1,5));
+  settings.selectedAccountId='different';
+  assert.equal(edit.journalTagOptions(plugin,'other.md','101',data),undefined);
+  assert.equal(edit.journalTagOptions(plugin,path,'222',data),undefined);
+  assert.equal(edit.journalTagOptions(plugin,path,'101',data).verdict,'');
+  assert.equal(edit.readingTicket({getSectionInfo:()=>({lineStart:1,text:C.renderDailyTradeData(r,a,settings)})},{}),'101');
+  plugin.coordinator.getTrade=()=>({account:a,record:r});
+  const choice=new edit.TradeReviewModal(plugin,tagTarget(a,r,settings),a,r);
+  choice.close=()=>{choice.closed=true};choice.onOpen();
+  choice.contentEl.find('合格的亏损');
+  await choice.contentEl.find('需要纠正的亏损').parentElement.callbacks.click();
+  assert.equal(choice.closed,true);
+  assert.match(v.texts.get(path),/需要纠正的亏损/);
+  modal.show('stats');const root=modal.contentEl;
+  root.find('交易标签 · 已标记 1 / 1 笔');
+  const cell=root.find('需要纠正的亏损 · 1 笔').parentElement;
+  await cell.callbacks.click();
+  root.find(r.closeDay+' · #101 · XAUUSD');
+  const reopen=new edit.TradeReviewModal(plugin,tagTarget(a,r,settings),a,r);
+  reopen.close=()=>{};reopen.onOpen();
+  await reopen.contentEl.find('清除标签').callbacks.click();
+  assert.equal(C.tradeReview(a.source,r,settings).label,'');
 });

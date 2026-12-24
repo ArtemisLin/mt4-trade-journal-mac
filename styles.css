@@ -581,3 +581,56 @@
 .mt4-setup summary:hover { color:var(--text-accent); }
 .mt4-setup code { display:block; margin:7px 0; word-break:break-word; white-space:pre-wrap; user-select:text; font-size:var(--font-ui-smaller); }
 .mt4-setup button:focus-visible { outline:2px solid var(--background-modifier-border-focus); outline-offset:2px; }
+
+/* Trade outcome and rule adherence are independent. Do not recolor the amount. */
+.mt4-f-trade .mt4-f-result { display:flex; align-items:center; flex-wrap:wrap; gap:.4em .85em; }
+.mt4-f-trade .mt4-f-cap { align-items:center; }
+.mt4-review-chip,.mt4-review-choice { --review-ink:var(--text-muted); }
+:is(.mt4-review-chip,.mt4-review-choice)[data-tone="follow-win"] { --review-ink:#146849; }
+:is(.mt4-review-chip,.mt4-review-choice)[data-tone="follow-loss"] { --review-ink:#205a9e; }
+:is(.mt4-review-chip,.mt4-review-choice)[data-tone="break-win"] { --review-ink:#905000; }
+:is(.mt4-review-chip,.mt4-review-choice)[data-tone="break-loss"] { --review-ink:#ac3339; }
+.theme-dark :is(.mt4-review-chip,.mt4-review-choice)[data-tone="follow-win"] { --review-ink:#80dbad; }
+.theme-dark :is(.mt4-review-chip,.mt4-review-choice)[data-tone="follow-loss"] { --review-ink:#96c6ff; }
+.theme-dark :is(.mt4-review-chip,.mt4-review-choice)[data-tone="break-win"] { --review-ink:#ffc078; }
+.theme-dark :is(.mt4-review-chip,.mt4-review-choice)[data-tone="break-loss"] { --review-ink:#ff9c97; }
+:is(.mt4-review-chip,.mt4-review-choice)[data-tone="unmarked"] { --review-ink:var(--text-accent); }
+.mt4-f-trade button.mt4-review-chip, .modal button.mt4-review-choice {
+  color:var(--review-ink); background:color-mix(in srgb,var(--review-ink) 11%,var(--background-primary));
+  border:1px solid color-mix(in srgb,var(--review-ink) 38%,transparent);
+  box-shadow:none; cursor:pointer; height:auto; line-height:1.4;
+}
+.mt4-f-trade button.mt4-review-chip {
+  display:inline-flex; align-items:center; gap:.42em; border-radius:99px;
+  padding:.34em .78em; font-size:.86em; font-weight:650; white-space:nowrap; user-select:none;
+}
+.mt4-f-trade button.mt4-review-chip[data-tone="unmarked"] { border-style:dashed; }
+.mt4-review-chip span:first-child { font-size:1.12em; line-height:1; font-weight:750; }
+.mt4-review-chip span:nth-child(3) { opacity:.75; font-size:.83em; }
+.mt4-f-trade button.mt4-review-chip:is(:hover,:focus-visible),
+.modal button.mt4-review-choice:not(:disabled):is(:hover,:focus-visible,[aria-pressed="true"],[aria-expanded="true"]) {
+  border-color:var(--review-ink); background:color-mix(in srgb,var(--review-ink) 19%,var(--background-primary));
+  box-shadow:0 0 0 1px var(--review-ink);
+}
+.modal.mt4-tag-modal { width:min(440px,94vw); padding:26px; }
+.mt4-review-picker h2 { margin:8px 0 18px; font-size:1.28em; }
+.mt4-review-picker .tj-muted { color:var(--text-muted); font-size:var(--font-ui-small); font-variant-numeric:tabular-nums; }
+.mt4-review-choices,.mt4-review-matrix { display:grid; gap:10px; grid-template-columns:repeat(2,minmax(0,1fr)); margin:12px 0; }
+.modal button.mt4-review-choice {
+  display:flex; flex-direction:column; align-items:flex-start; gap:6px; border-radius:10px;
+  padding:14px; white-space:normal; font-size:var(--font-ui-medium); text-align:left; font-variant-numeric:tabular-nums;
+}
+.modal button.mt4-review-choice span { display:inline-flex; gap:5px; align-items:center; font-size:.94em; }
+.modal button.mt4-review-choice .tj-icon { order:-1; }
+.modal button.mt4-review-choice strong { font-size:1.16em; font-weight:700; overflow-wrap:anywhere; }
+.modal button.mt4-review-choice[aria-pressed="true"]::after { content:"当前标签"; font-size:.82em; }
+.modal button.mt4-review-choice:disabled { cursor:default; opacity:.74; }
+.mt4-review-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.mt4-review-picker .mt4-review-actions { margin-top:18px; justify-content:flex-end; }
+.mt4-review-picker .mt4-review-actions button:not(:last-child) { margin-right:auto; color:var(--text-muted); }
+.mt4-review-list:not(:empty) { margin-block:10px; max-height:220px; overflow:auto; }
+.modal .mt4-review-list button { width:100%; justify-content:space-between; white-space:normal; height:auto; padding:7px 10px; background:transparent; box-shadow:none; border-bottom:1px solid var(--background-modifier-border); }
+.modal .mt4-review-list button:hover { background:var(--background-modifier-hover); }
+@media (max-width:410px) {
+  .mt4-review-choices,.mt4-review-matrix { grid-template-columns:1fr; }
+}

@@ -6,6 +6,19 @@ Keep one Markdown journal per trading day and account. Review individual trades 
 
 [下载 MT4 采集器（.ex4，免编译）](https://github.com/ArtemisLin/mt4-trade-journal-mac/releases/latest/download/MT4JournalBridge.ex4) · [完整安装包](https://github.com/ArtemisLin/mt4-trade-journal-mac/releases/latest/download/MT4-Trade-Journal.zip) · [English installation](#installation) · [反馈](https://github.com/ArtemisLin/mt4-trade-journal-mac/issues/new/choose)
 
+## 0.19.0 · 逐笔交易标签
+
+在日记里点净盈亏旁的「＋ 打标签」，选择「遵守交易系统」或「违反交易系统」。点已选标签可以修改或清除。只有自己标记过的订单才会归类。
+
+| 执行情况 | 净盈利 | 净亏损 |
+| --- | --- | --- |
+| 遵守交易系统 | 合格的盈利 | 合格的亏损 |
+| 违反交易系统 | 危险的盈利 | 需要纠正的亏损 |
+
+持仓期间可先标记执行情况。平仓后按含佣金和隔夜费的净额归类，显示为 0.00 的订单单列为持平。跨日交易请在开仓日的原订单旁标记。标签按账号、票号和开仓时间分开保存。同步时会更新净额和对应标签，保留手写复盘。请通过标签按钮修改，并在备份时保留插件的 data.json。
+
+「统计与研究 → 交易标签」沿用当前账号、品种和日期筛选，展示各类平仓笔数与净额。点击类别或「未标记」，再选订单即可回到对应日记。原有的胜率和累计盈亏仍包含未标记的平仓。
+
 ## 0.18.0 · 首次连接与自动诊断
 
 1. **选择终端**　打开 MT4，在向导中点「查找 MT4 终端」。若未找到，从 MT4 的「文件 → 打开数据文件夹」复制本机路径，粘贴后点「检查路径」。查找只检查文件位置。
@@ -136,7 +149,7 @@ Keep one Markdown journal per trading day and account. Review individual trades 
 
 ## 更新与隐私
 
-0.9.3 至 0.17.0 可以原地升级，保留已有目录、缓存和日记。手动更新时请先备份，退出 Obsidian 后仅替换三个插件文件，保留 data.json。仅 0.9.2 早期试用者要先把插件目录 mt4-trade-journal-mac 更名为 metatrader-journal-mac，若目标目录已存在请勿覆盖。不要同时启用两份。
+0.9.3 至 0.18.0 可以原地升级，保留已有目录、缓存和日记。手动更新时请先备份，退出 Obsidian 后仅替换三个插件文件，保留 data.json。仅 0.9.2 早期试用者要先把插件目录 mt4-trade-journal-mac 更名为 metatrader-journal-mac，若目标目录已存在请勿覆盖。不要同时启用两份。
 
 - 免费，无需插件账号、密码、付费服务或 API。插件和采集器不上传交易数据、不收集遥测、不执行交易。用户主动点击下载或文档链接时，浏览器会访问 GitHub。MT4 自身仍要连接经纪商。
 - 插件访问库外文件的用途是查找明确的 MT4 目录、读取所选目录的 JSON 交易快照与回放文件，以及在回放缺少行情时读取同一终端相应服务器的 .hst 行情。采集器在 MT4 数据目录写入本地文件，不导出订单备注。

@@ -305,6 +305,130 @@ async function commitPlanEdit(plugin,p,path,initial,version,values){
     throw error;
   }
 }
+// Reading view can render a paragraph without its heading. Prefer the generated marker.
+function readingTicket(ctx,p) {
+  const info=ctx.getSectionInfo?.(p);
+  if (!info?.text || !Number.isInteger(info.lineStart)) return '';
+  const lines=info.text.split(/\r?\n/);
+  for(let n=info.lineStart;n>=Math.max(0,info.lineStart-3);n--){
+    const match=/^<!-- mt4-journal:trade:(\d+):auto:start -->$/.exec(lines[n]);
+    if (match) return match[1];
+  }
+  return '';
+}
+function journalTagOptions(plugin,path,ticket,data) {
+  if (data.kind!=='trade' || !/(?:^|\/)\d{4}-\d\d-\d\d\.md$/.test(path)) return;
+  const settings=plugin.settings,day=path.slice(-13,-3);
+  const matches=[];
+  for(const a of Object.values(plugin.coordinator.accounts)){
+    if(journalRuntime.dailyPath(settings,day,a)!==path)continue;
+    const records=ticket?[a.records?.[ticket]]:Object.values(a.records||{});
+    for(const r of records){
+      if(!P.trade(r)||r.openDay!==day||r.symbol!==data.symbol||P.stamp(r.open_time)!==data.opened||
+         (r.type==='buy'?'买入':'卖出')!==data.side||Number(data.lots)!==r.lots||
+         Number(data.entry)!==r.open_price||!!r.close_time!==!!data.closed)continue;
+      const tag=journalCore.tradeReview(a.source,r,settings);
+      if(data.closed&&(P.stamp(r.close_time)!==data.closed||tag.amount!==Number(data.amount)||a.source.currency!==data.currency))continue;
+      matches.push({a,r,tag});
+    }
+  }
+  if(matches.length!==1)return;
+  const {a,r,tag}=matches[0];
+  const target={path,sourceId:a.source.id,ticket:r.ticket,key:journalCore.periodKey(a.source,r),
+    previous:tag.verdict,headline:journalCore.tradeHeadline(r,a.source,settings)};
+  return {...tag,open:()=>new TradeReviewModal(plugin,target,a,r).open()};
+}
+
+class TradeReviewModal extends Modal {
+  constructor(plugin,target,account,record) {
+    super(plugin.app);
+    Object.assign(this,{plugin,target,account,record});
+  }
+  onOpen() {
+    const {plugin,target,account,record}=this,root=this.contentEl;
+    this.modalEl?.addClass('mt4-tag-modal');
+    root.addClass('mt4-review-picker');
+    const result=journalCore.tradeReview(account.source,record,plugin.settings);
+    small(root,record.symbol+' · #'+record.ticket+' · '+(result.amount===null?'尚未平仓':'净盈亏 '+signed(result.amount)+' '+account.source.currency));
+    ui(root,'h2','这笔交易遵守系统了吗？');
+    const cards=ui(root,'div',null,'mt4-review-choices');
+    const buttons=[];
+    const save=async verdict=>{
+      if(plugin.planWrite||this.saving)return;
+      if(verdict===target.previous){this.close();return}
+      this.saving=true;
+      for(const b of buttons)b.disabled=true;
+      try {
+        // Serialize with plan edits and MT4 imports that share this note.
+        plugin.planWrite=journalRuntime.saveTradeReview({vault:plugin.app.vault,core:journalCore,
+          settings:plugin.settings,coordinator:plugin.coordinator,persist:()=>plugin.persist()},target,verdict);
+        await plugin.planWrite;
+        this.close();
+        for(const desk of plugin.openDesks||[])if(desk.id===target.sourceId&&desk.tab==='stats')desk.show('stats',true);
+      }catch(error){
+        new Notice('标签未保存。'+error.message);
+        for(const b of buttons)b.disabled=false;
+      }finally{this.saving=false;plugin.planWrite=null}
+    };
+    for(const verdict of ['follow','break']){
+      const tag=journalCore.tradeReview(account.source,record,plugin.settings,verdict);
+      const button=action(cards,'',()=>save(verdict));
+      button.addClass('mt4-review-choice');
+      button.setAttribute('data-tone',tag.tone);
+      button.setAttribute('aria-pressed',String(verdict===target.previous));
+      const title=ui(button,'span',verdict==='follow'?'遵守交易系统':'违反交易系统');
+      icon(title,verdict==='follow'?'check-circle':'alert-triangle');
+      if(result.outcome!=='open')ui(button,'strong',tag.label);
+      buttons.push(button);
+    }
+    if(result.outcome==='open')small(root,'平仓后按实际净盈亏更新标签。');
+    const actions=ui(root,'div',null,'mt4-review-actions');
+    if(target.previous)buttons.push(action(actions,'清除标签',()=>save('')));
+    buttons.push(action(actions,'取消',()=>this.close()));
+  }
+  onClose(){this.contentEl.empty()}
+}
+
+function reviewMatrix(panel,settings,account,rows,open) {
+  const groups=journalCore.reviewSummary(account.source,rows,settings);
+  const marked=rows.length-groups.unmarked.length;
+  const box=group(panel,'交易标签 · 已标记 '+marked+' / '+rows.length+' 笔',marked>0);
+  const matrix=ui(box,'div',null,'mt4-review-matrix');
+  const controls=ui(box,'div',null,'mt4-review-actions');
+  const list=ui(box,'div',null,'mt4-review-list');
+  const buttons=[];
+  let active;
+  const show=(button,items)=>{
+    list.empty();
+    active=active===button?null:button;
+    for(const b of buttons)b.setAttribute('aria-expanded',String(b===active));
+    if(!active)return;
+    for(const r of items.slice().reverse()){
+      const row=action(list,'',()=>open(r));
+      ui(row,'span',r.closeDay+' · #'+r.ticket+' · '+r.symbol);
+      ui(row,'strong',signed(P.net(r)));
+    }
+  };
+  const make=(host,label,items)=>{
+    const b=action(host,label,()=>show(b,items));
+    b.setAttribute('aria-expanded','false');
+    b.disabled=!items.length;
+    buttons.push(b);
+    return b;
+  };
+  for(const verdict of ['follow','break'])for(const outcome of ['win','loss']){
+    const tone=verdict+'-'+outcome,items=groups[tone];
+    const b=make(matrix,'',items);
+    b.setAttribute('data-tone',tone);
+    b.addClass('mt4-review-choice');
+    ui(b,'span',journalCore.reviewLabels[verdict][outcome]+' · '+items.length+' 笔');
+    ui(b,'strong',items.length?signed(P.sum(items.map(P.net)))+' '+account.source.currency:'—');
+  }
+  if(groups.unmarked.length)make(controls,'未标记 '+groups.unmarked.length+' 笔',groups.unmarked);
+  if(groups.flat.length)make(controls,'已标记持平 '+groups.flat.length+' 笔',groups.flat);
+  small(box,'按平仓净额区分盈亏。点分类查看订单，再点订单回到日记。');
+}
+
 class PlanEditor extends Modal {
   constructor(plugin,p,path,initial){
     super(plugin.app);this.plugin=plugin;this.p=p;this.path=path;this.initial=initial;
@@ -1056,6 +1180,7 @@ class DeskPages {
           action(note,'复盘这笔',()=>open(worst));
         }
       }
+      reviewMatrix(panel,this.plugin.settings,a,s.rows,open);
       fundingView(panel,a,ledger);
       const definition=group(panel,'统计口径与样本');
       small(definition,'曲线从区间起点 0 开始，按平仓顺序累计交易净额，已含佣金和隔夜费。平手计入总笔数。回撤不含浮亏。');

@@ -74,7 +74,8 @@ function presentation(doc,widgets,headings) {
       const data=layout.parseFacts([line.text]);
       if (data) widgets.push({from:line.from,to:line.to,data});
     }
-    if (!/^<!-- mt4-journal:trade:\d+:auto:start -->$/.test(line.text)) return;
+    const order=/^<!-- mt4-journal:trade:(\d+):auto:start -->$/.exec(line.text);
+    if (!order) return;
     const rows=[];
     for (let n=line.number+1;n<=doc.lines && rows.length<4;n++) {
       const row=doc.line(n);
@@ -82,15 +83,15 @@ function presentation(doc,widgets,headings) {
       rows.push(row.text);
     }
     const data=layout.parseFacts(rows);
-    if (data?.kind==='trade') widgets.push({from:doc.line(line.number+1).from,to:doc.line(line.number+rows.length).to,data});
+    if (data?.kind==='trade') widgets.push({from:doc.line(line.number+1).from,to:doc.line(line.number+rows.length).to,ticket:order[1],data});
   });
   return regions.length?regions.concat(identifiers):regions;
 }
-function makeEditorExtension({StateField,EditorState,EditorView,Decoration,WidgetType,ViewPlugin,editorInfoField,editorLivePreviewField,isJournal,planOptions}) {
+function makeEditorExtension({StateField,EditorState,EditorView,Decoration,WidgetType,ViewPlugin,editorInfoField,editorLivePreviewField,isJournal,planOptions,tagOptions}) {
   class FactWidget extends (WidgetType || class {}) {
-    constructor(data,day) { super(); this.data=data; this.day=day; }
-    eq(other) { return this.day===other.day && JSON.stringify(this.data)===JSON.stringify(other.data); }
-    toDOM(view) { return layout.renderFacts(view.dom.ownerDocument,this.data,this.day); }
+    constructor(data,path,ticket) { super(); this.data=data; this.path=path; this.ticket=ticket; }
+    eq(other) { return this.path===other.path && this.ticket===other.ticket && JSON.stringify(this.data)===JSON.stringify(other.data); }
+    toDOM(view) { return layout.renderFacts(view.dom.ownerDocument,this.data,this.path.slice(-13,-3),this.ticket && tagOptions?.(this.path,this.ticket,this.data)); }
   }
   const locate=state=>{
     if (!state.field(editorLivePreviewField,false)) return '';
@@ -102,8 +103,8 @@ function makeEditorExtension({StateField,EditorState,EditorView,Decoration,Widge
     const regions=path ? presentation(state.doc,widgets,headings) : [];
     const blocks=regions.map(({from,to,inline})=>Decoration.replace({block:!inline}).range(from,to));
     if (regions.length && WidgetType) {
-      for (const {from,to,data} of widgets) {
-        blocks.push(Decoration.replace({block:true,widget:new FactWidget(data,path.slice(-13,-3))}).range(from,to));
+      for (const {from,to,data,ticket} of widgets) {
+        blocks.push(Decoration.replace({block:true,widget:new FactWidget(data,path,ticket)}).range(from,to));
         regions.push({from,to});
       }
     }

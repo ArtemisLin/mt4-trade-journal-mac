@@ -9,6 +9,8 @@ function parseFacts(lines) {
     const [,amount,currency,opened,closed]=summary;
     return {kind:'day',amount,currency,opened,closed};
   }
+  const label=/　·　(合格的盈利|合格的亏损|危险的盈利|需要纠正的亏损|(?:遵守|违反)(?: · 持平|交易系统))$/.exec(rows[0]);
+  if (label) rows[0]=rows[0].slice(0,label.index);
   const trade=/^([\w.+#-]+) · (买入|卖出) · (\d+(?:\.\d+)?) 手　·　(?:已实现净盈亏：(-?\d+\.\d{2}) ([\w.-]+)|尚未确认平仓，不计入已实现结果)$/.exec(rows[0]);
   if (!trade) return null;
   const [,symbol,side,lots,amount,currency]=trade;
@@ -18,11 +20,45 @@ function parseFacts(lines) {
   const fees=amount && /^成交盈亏 (-?\d+\.\d{2})　·　佣金 (-?\d+\.\d{2})　·　隔夜费 (-?\d+\.\d{2})$/.exec(rows[3]);
   if (!prices || !risk || !!prices[4]!==!!amount || (amount && !fees)) return null;
   const [,entry,opened,exit,closed]=prices;
-  return {kind:'trade',symbol,side,lots,amount,currency,entry,opened,exit,closed,
+  return {kind:'trade',symbol,side,lots,amount,currency,entry,opened,exit,closed,savedLabel:label?.[1],
     stop:risk[1],target:risk[2],gross:fees?.[1],commission:fees?.[2],swap:fees?.[3]};
 }
 
-function renderFacts(doc, data, day) {
+function addTradeTag(doc,host,tag,saved) {
+  if(!tag?.open){
+    if(saved){
+      const text=doc.createElement('strong');
+      text.textContent=saved;
+      host.appendChild(text);
+    }
+    return;
+  }
+  const chip=doc.createElement('button');
+  chip.type='button';
+  chip.className='mt4-review-chip';
+  chip.setAttribute('data-tone',tag.tone);
+  chip.setAttribute('aria-haspopup','dialog');
+  chip.setAttribute('aria-label',tag.label?'更改交易标签，当前为'+tag.label:'给这笔交易打标签');
+  chip.title=tag.label?'点击更改或清除标签':'按交易系统执行情况标记';
+  const glyph=doc.createElement('span');
+  glyph.setAttribute('aria-hidden','true');
+  glyph.textContent=tag.verdict==='follow'?'✓':tag.verdict==='break'?'!':'+';
+  chip.appendChild(glyph);
+  const text=doc.createElement('span');
+  text.textContent=tag.label||'打标签';
+  chip.appendChild(text);
+  if(tag.verdict){
+    const arrow=doc.createElement('span');
+    arrow.setAttribute('aria-hidden','true');
+    arrow.textContent='▾';
+    chip.appendChild(arrow);
+  }
+  chip.addEventListener('mousedown',e=>e.stopPropagation());
+  chip.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();tag.open()});
+  host.appendChild(chip);
+}
+
+function renderFacts(doc, data, day, tag) {
   const add=(parent,cls,text,tip)=>{
     const el=doc.createElement('span');
     el.className='mt4-f-'+cls;
@@ -59,8 +95,10 @@ function renderFacts(doc, data, day) {
   add(asset,'side',data.side);
   add(asset,'lots',data.lots+' 手');
   const costs='成交盈亏 '+data.gross+'　·　佣金 '+data.commission+'　·　隔夜费 '+data.swap;
-  if (data.closed) pnl(cap,'净盈亏',costs+' '+data.currency);
-  else add(cap,'pending','尚未确认平仓','按最后采集的状态显示，暂不计入已实现盈亏');
+  const result=add(cap,'result');
+  if (data.closed) pnl(result,'净盈亏',costs+' '+data.currency);
+  else add(result,'pending','尚未确认平仓','按最后采集的状态显示，暂不计入已实现盈亏');
+  addTradeTag(doc,result,tag,data.savedLabel);
   const path=add(root,'path');
   const cross=data.opened.slice(0,10)!==day || (data.closed && data.closed.slice(0,10)!==day);
   const leg=(label,price,stamp)=>{
@@ -299,7 +337,7 @@ function stylePlan(box,planOptions){
   box.classList.add('mt4-p-callout');
 }
 
-function styleReading(el,day,planOptions) {
+function styleReading(el,day,planOptions,tagOptions) {
   for(const h of el.querySelectorAll('h3')){
     const title=h.getAttribute('data-heading')||h.textContent.trim();
     if(!planHeading.test(title.trim()))continue;
@@ -333,7 +371,7 @@ function styleReading(el,day,planOptions) {
       else rows[rows.length-1]+=node.textContent;
     }
     const facts=parseFacts(rows);
-    if (facts) p.replaceChildren(renderFacts(p.ownerDocument,facts,day));
+    if (facts) p.replaceChildren(renderFacts(p.ownerDocument,facts,day,tagOptions?.(facts,p)));
   }
 }
 module.exports={planHeading,planTitle,parsePlan,planFromSource,renderPlan,stylePlan,parseFacts,renderFacts,headingClass,styleReading};

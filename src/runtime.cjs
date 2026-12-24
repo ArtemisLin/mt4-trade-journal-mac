@@ -244,6 +244,49 @@ async function writeDay({ vault, core, settings, accounts, account: explicit, so
   await vault.process(file, text => { const next = update(text); changed = next !== text; return next; });
   return { path: target, created: false, changed };
 }
+// A label edit owns only the first generated line. Leave reviews, charts and adjacent orders intact.
+async function saveTradeReview({vault,settings,core,coordinator,persist},target,verdict) {
+  if (!['follow','break',''].includes(verdict)) throw Error('无效的交易标签。');
+  if (coordinator.running) await coordinator.running;
+  const {sourceId,ticket,key,path,previous,headline}=target;
+  const {account,record}=coordinator.getTrade(sourceId,ticket);
+  const file=vault.getAbstractFileByPath(path);
+  if (!file || file.extension!=='md' || file.path!==tradePath(settings,account,record) ||
+      key!==core.periodKey(account.source,record) || core.tradeHeadline(record,account.source,settings)!==headline ||
+      core.tradeReview(account.source,record,settings).verdict!==previous)
+    throw Error('订单或标签已更新，请重新打开这笔交易。');
+  if (verdict===previous) return;
+  const before=settings.tradeReviews;
+  const next={...before};
+  if (verdict) next[key]=verdict;
+  else delete next[key];
+  const updated=core.tradeHeadline(record,account.source,{tradeReviews:next});
+  const replace=(from,to)=>vault.process(file,text=>{
+    if (file.path!==path) throw Error('日记已移动，请重新打开。');
+    withAccountMetadata(text,account);
+    const bounds=sectionBounds(text,ticket);
+    if (!bounds) throw Error('找不到这笔交易的原始记录。');
+    const start=text.indexOf('\n',bounds.start)+1;
+    const line=text.slice(start,text.indexOf('\n',start));
+    const opened=new Date(record.open_time*1000).toISOString().slice(0,19).replace('T',' ');
+    if (!start || line.trimEnd()!==from || !text.slice(start,bounds.end).includes('（'+opened+'）'))
+      throw Error('日记中的成交信息已变化，请核对后再标记。');
+    return text.slice(0,start)+to+text.slice(start+from.length);
+  });
+  let written=false;
+  try {
+    // Vault.process can cause a live-preview redraw before the promise resolves.
+    settings.tradeReviews=next;
+    await replace(headline,updated);
+    written=true;
+    await persist();
+  } catch (error) {
+    settings.tradeReviews=before;
+    if (written) await replace(updated,headline);
+    throw error;
+  }
+}
+
 async function writeTrade({ vault, core, settings, accounts, account: explicit, sourceId, record: supplied, ticket }) {
   const account = selectedAccount(accounts, sourceId, explicit);
   const record = supplied || account.records?.[String(ticket)];
@@ -594,5 +637,5 @@ class SyncCoordinator {
   }
 }
 
-module.exports = { framePath, safeVaultPath, ensureFolder, accountTypeName, accountFolderName, assignAccountFolders, accountDirectory,
+module.exports = { saveTradeReview, framePath, safeVaultPath, ensureFolder, accountTypeName, accountFolderName, assignAccountFolders, accountDirectory,
   dailyPath, tradePath, hasTradeActivity, currentDay, writeDay, writeTrade, insertQuickNote, SyncCoordinator, tradeMarkers, sectionBounds };

@@ -754,8 +754,10 @@ class MT4JournalPlugin extends Plugin {
       } catch (_) { return false; }
     };
     const planOptions=(path,data)=>journalPlanOptions(this,path,data);
+    const tagOptions=(path,ticket,data)=>journalTagOptions(this,path,ticket,data);
     this.registerMarkdownPostProcessor?.((el,ctx)=>{
-      if (isJournal(ctx.sourcePath)) journalLayout.styleReading(el,ctx.sourcePath.slice(-13,-3),data=>planOptions(ctx.sourcePath,data));
+      if (isJournal(ctx.sourcePath)) journalLayout.styleReading(el,ctx.sourcePath.slice(-13,-3),data=>planOptions(ctx.sourcePath,data),
+        (data,p)=>data.kind==='trade' ? tagOptions(ctx.sourcePath,readingTicket(ctx,p),data):undefined);
     });
     // Use Obsidian's CodeMirror instance. No decorations in Source mode.
     if (this.registerEditorExtension) {
@@ -763,7 +765,7 @@ class MT4JournalPlugin extends Plugin {
       const { EditorView, Decoration, WidgetType, ViewPlugin } = require('@codemirror/view');
       const { editorInfoField, editorLivePreviewField } = require('obsidian');
       this.registerEditorExtension(journalEditor.makeEditorExtension({
-        StateField,EditorState,EditorView,Decoration,WidgetType,ViewPlugin,editorInfoField,editorLivePreviewField,isJournal,planOptions
+        StateField,EditorState,EditorView,Decoration,WidgetType,ViewPlugin,editorInfoField,editorLivePreviewField,isJournal,planOptions,tagOptions
       }));
     }
     this.registerMarkdownCodeBlockProcessor('mt4-replay',(source,el,ctx)=>{
